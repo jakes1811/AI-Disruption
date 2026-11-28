@@ -275,7 +275,7 @@ def _validate_plan(
 
 
 def generate_plans(hub: str, impact: dict, fault: dict) -> list[dict]:
-    """Ask Gemini for competing recovery strategies, then enforce hard operational constraints."""
+    """Ask Ollama for competing recovery strategies, then enforce hard operational constraints."""
     direct_ids = [service["id"] for service in impact["direct_services"]]
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -424,7 +424,7 @@ def generate_plans(hub: str, impact: dict, fault: dict) -> list[dict]:
                 or "empty response" in err_msg
                 or "must be a JSON object" in err_msg
             ):
-                last_rejection = "Gemini returned malformed or incomplete JSON."
+                last_rejection = "Ollama returned malformed or incomplete JSON."
                 continue
             raise
 

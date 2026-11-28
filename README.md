@@ -28,14 +28,20 @@ docker compose ps
 
 Ollama model files persist on `D:\ollama` and its API is available at **http://localhost:11434**. Download a model into the persistent volume with `docker compose exec ollama ollama pull <model-name>` (see the [Ollama model library](https://ollama.com/library)).
 
-Copy [.env.example](.env.example) to `.env`, then provide a Google AI API key. Gemini is required for scenario agent decisions; scenario, weather-check, replan, and approval requests return an error if AI is unavailable rather than falling back to rule-generated decisions. The default database URL already matches the Compose database:
+Copy [.env.example](.env.example) to `.env`. The app uses the local Ollama service and the `deepseek-r1:1.5b` model; scenario, weather-check, replan, and approval requests return an error if Ollama is unavailable rather than falling back to rule-generated decisions. The default database URL already matches the Compose database:
 ```env
 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/disruption_db
-GEMINI_API_KEY=your_gemini_api_key
-GEMINI_MODEL=gemini-2.5-flash
+OLLAMA_API_URL=http://localhost:11434
+OLLAMA_MODEL=deepseek-r1:1.5b
+OLLAMA_TIMEOUT_SECONDS=120
 ```
 
-The app uses Google's `gemini-2.5-flash` model. Review the [Gemini API documentation](https://ai.google.dev/gemini-api/docs) for current model availability and usage limits.
+Download the model into the Docker-backed `D:\ollama` volume:
+```powershell
+docker compose exec ollama ollama pull deepseek-r1:1.5b
+```
+
+The backend runs on the host and connects to Ollama through `http://localhost:11434`. If you later run the backend in Compose too, use `http://ollama:11434` for its `OLLAMA_API_URL`.
 
 ### 2. Start the backend
 In the project root:
@@ -76,22 +82,23 @@ In production mode, FastAPI serves the built React app at **http://127.0.0.1:800
 
 ## Demo boundaries
 
-- Gemini performs disruption assessment, fault triage, recovery proposals, confidence/impact estimates, and notification wording. It is required for these agent decisions; there is no rule-based AI fallback.
+- Ollama running `deepseek-r1:1.5b` performs disruption assessment, fault triage, recovery proposals, confidence/impact estimates, and notification wording. It is required for these agent decisions; there is no rule-based AI fallback.
 - Exact schedule, capacity, connection, crew, input-validation, and database-transaction checks remain deterministic safeguards.
 - Live weather is fetched from Open-Meteo. Other flight/train status and asset-health systems are not connected; scenarios use the seeded data and simulated event endpoint.
 - Traveler messages are generated and shown in the app, not delivered through an SMS/email provider. Rebooking is applied after controller approval; the traveler button records confirmation.
 - Recovery confidence and cost/delay/saved-passenger values are model estimates, not statistically calibrated or externally priced values.
 
-## Gemini API usage and retries
+## Ollama configuration and retries
 
-The Gemini client is configured through the project-root `.env` file:
+The Ollama client is configured through the project-root `.env` file:
 
 ```env
-GEMINI_API_KEY=your_gemini_api_key
-GEMINI_MODEL=gemini-2.5-flash
+OLLAMA_API_URL=http://localhost:11434
+OLLAMA_MODEL=deepseek-r1:1.5b
+OLLAMA_TIMEOUT_SECONDS=120
 ```
 
-HTTP 429 and temporary server failures are retried up to two times with bounded exponential backoff. Other errors fail immediately. Token usage returned by Gemini is written to the backend logger (prompt, completion, and total tokens).
+Requests use Ollama's non-streaming `/api/chat` endpoint with JSON output mode. The client retries connection errors, timeouts, HTTP 429 responses, and temporary server failures up to two times with bounded exponential backoff. Other HTTP errors fail immediately. Token usage returned by Ollama is written to the backend logger.
 
 Agent completion budgets are intentionally bounded: detection 256 tokens, asset triage
 384 tokens, recovery planning 1536 tokens, and passenger messages scale with the number
@@ -99,8 +106,5 @@ of affected travelers up to 2048 tokens. These are output ceilings, not guarante
 The recovery planner retains its existing two-attempt validation correction; the correction
 prompt is kept short so a retry does not resend a long validation error.
 
-Retries help recover from temporary rate limits; they do not increase the account quota. If the prompt exceeds the remaining quota, the request can still fail after the retry window. Check Google's current Gemini API usage limits and compare logged token counts across repeated scenarios.
-
-**Security:** never commit or share `.env`. If an API key has appeared in a ZIP, chat,
-screenshot, or repository, revoke it in the provider console and create a replacement.
+Local inference avoids a hosted API key or account quota. DeepSeek R1 may take longer on first use while Ollama loads the model into memory.
 
