@@ -1,0 +1,44 @@
+{
+  "lhr_runway_storm": {
+    "name": "London · Severe storm and runway outage",
+    "description": "Severe weather and a runway guidance fault disrupt four London departures.",
+    "hub": "LHR",
+    "fault_code": "ILS_GLIDESLOPE_FAULT",
+    "trigger_type": "COMBINED",
+    "outage_mins": 150,
+    "weather_override": {
+      "wind_gusts_kmh": 76.0,
+      "visibility_m": 450.0,
+      "weather_code": 95,
+      "temperature_c": 11.0
+    }
+  },
+  "lhr_rail_signal": {
+    "name": "London · Rail corridor signal failure",
+    "description": "A track signal fault delays two London rail services and tests air-to-rail recovery.",
+    "hub": "LHR",
+    "fault_code": "RAIL_SIG_402",
+    "trigger_type": "ASSET",
+    "outage_mins": 75,
+    "weather_override": {
+      "wind_gusts_kmh": 18.0,
+      "visibility_m": 10000.0,
+      "weather_code": 2,
+      "temperature_c": 14.0
+    }
+  },
+  "lhr_baggage_motor": {
+    "name": "London · Baggage belt motor overheat",
+    "description": "A terminal baggage fault creates a short disruption with passenger and crew impacts.",
+    "hub": "LHR",
+    "fault_code": "BAGGAGE_JAM_T5",
+    "trigger_type": "ASSET",
+    "outage_mins": 60,
+    "weather_override": {
+      "wind_gusts_kmh": 18.0,
+      "visibility_m": 10000.0,
+      "weather_code": 2,
+      "temperature_c": 14.0
+    }
+  }
+}

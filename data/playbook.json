@@ -1,0 +1,29 @@
+{
+  "ILS_GLIDESLOPE_FAULT": {
+    "mode": "AIR",
+    "title": "Runway Landing Guidance Sensor Broken",
+    "diagnosis": "ILS glide-slope transmitter lost signal during storm surge.",
+    "repair_min_mins": 90,
+    "repair_max_mins": 150,
+    "team": "Runway Avionics Team",
+    "base_confidence": 0.85
+  },
+  "RAIL_SIG_402": {
+    "mode": "RAIL",
+    "title": "Rail Corridor Signal Short Circuit",
+    "diagnosis": "Track circuit voltage dropped on Block B4; signals locked red.",
+    "repair_min_mins": 45,
+    "repair_max_mins": 75,
+    "team": "Rail Signal Engineers",
+    "base_confidence": 0.88
+  },
+  "BAGGAGE_JAM_T5": {
+    "mode": "AIR",
+    "title": "Terminal Baggage Belt Motor Overheat",
+    "diagnosis": "Drive motor tripped thermal safety switch.",
+    "repair_min_mins": 30,
+    "repair_max_mins": 60,
+    "team": "Terminal Mechanical Crew",
+    "base_confidence": 0.92
+  }
+}

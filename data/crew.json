@@ -1,0 +1,202 @@
+[
+  {
+    "crew_id": "CR-11",
+    "name": "Capt. Hayes",
+    "home_hub": "LHR",
+    "mode": "AIR",
+    "duty_remaining_mins": 55,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-14",
+    "name": "Capt. Lopez",
+    "home_hub": "LHR",
+    "mode": "AIR",
+    "duty_remaining_mins": 50,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-15",
+    "name": "Capt. Kapoor",
+    "home_hub": "LHR",
+    "mode": "AIR",
+    "duty_remaining_mins": 240,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-16",
+    "name": "Capt. Vance",
+    "home_hub": "LHR",
+    "mode": "AIR",
+    "duty_remaining_mins": 260,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-SB1",
+    "name": "Capt. Brooks (Standby)",
+    "home_hub": "LHR",
+    "mode": "AIR",
+    "duty_remaining_mins": 360,
+    "status": "STANDBY"
+  },
+  {
+    "crew_id": "CR-R1",
+    "name": "Driver Miller",
+    "home_hub": "LHR",
+    "mode": "RAIL",
+    "duty_remaining_mins": 300,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-R2",
+    "name": "Driver Dupont",
+    "home_hub": "LHR",
+    "mode": "RAIL",
+    "duty_remaining_mins": 320,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-20",
+    "name": "Crew 20",
+    "home_hub": "LHR",
+    "mode": "AIR",
+    "duty_remaining_mins": 303,
+    "status": "STANDBY"
+  },
+  {
+    "crew_id": "CR-21",
+    "name": "Crew 21",
+    "home_hub": "MAN",
+    "mode": "AIR",
+    "duty_remaining_mins": 168,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-22",
+    "name": "Crew 22",
+    "home_hub": "PAR",
+    "mode": "AIR",
+    "duty_remaining_mins": 146,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-23",
+    "name": "Crew 23",
+    "home_hub": "FRA",
+    "mode": "AIR",
+    "duty_remaining_mins": 210,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-24",
+    "name": "Crew 24",
+    "home_hub": "LHR",
+    "mode": "AIR",
+    "duty_remaining_mins": 202,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-25",
+    "name": "Crew 25",
+    "home_hub": "MAN",
+    "mode": "AIR",
+    "duty_remaining_mins": 197,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-26",
+    "name": "Crew 26",
+    "home_hub": "PAR",
+    "mode": "AIR",
+    "duty_remaining_mins": 175,
+    "status": "STANDBY"
+  },
+  {
+    "crew_id": "CR-27",
+    "name": "Crew 27",
+    "home_hub": "FRA",
+    "mode": "AIR",
+    "duty_remaining_mins": 166,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-28",
+    "name": "Crew 28",
+    "home_hub": "LHR",
+    "mode": "AIR",
+    "duty_remaining_mins": 313,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-29",
+    "name": "Crew 29",
+    "home_hub": "MAN",
+    "mode": "AIR",
+    "duty_remaining_mins": 279,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-30",
+    "name": "Crew 30",
+    "home_hub": "PAR",
+    "mode": "AIR",
+    "duty_remaining_mins": 162,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-31",
+    "name": "Crew 31",
+    "home_hub": "FRA",
+    "mode": "AIR",
+    "duty_remaining_mins": 291,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-32",
+    "name": "Crew 32",
+    "home_hub": "LHR",
+    "mode": "RAIL",
+    "duty_remaining_mins": 248,
+    "status": "STANDBY"
+  },
+  {
+    "crew_id": "CR-33",
+    "name": "Crew 33",
+    "home_hub": "MAN",
+    "mode": "RAIL",
+    "duty_remaining_mins": 148,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-34",
+    "name": "Crew 34",
+    "home_hub": "PAR",
+    "mode": "RAIL",
+    "duty_remaining_mins": 147,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-35",
+    "name": "Crew 35",
+    "home_hub": "FRA",
+    "mode": "RAIL",
+    "duty_remaining_mins": 163,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-36",
+    "name": "Crew 36",
+    "home_hub": "LHR",
+    "mode": "RAIL",
+    "duty_remaining_mins": 195,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-37",
+    "name": "Crew 37",
+    "home_hub": "MAN",
+    "mode": "RAIL",
+    "duty_remaining_mins": 199,
+    "status": "ACTIVE"
+  }
+]

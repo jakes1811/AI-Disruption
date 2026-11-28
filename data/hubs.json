@@ -1,0 +1,6 @@
+[
+  { "code": "LHR", "name": "London Heathrow & Rail Hub", "latitude": 51.4700, "longitude": -0.4543 },
+  { "code": "MAN", "name": "Manchester Hub", "latitude": 53.3537, "longitude": -2.2750 },
+  { "code": "PAR", "name": "Paris Hub", "latitude": 49.0097, "longitude": 2.5479 },
+  { "code": "FRA", "name": "Frankfurt Hub", "latitude": 50.0379, "longitude": 8.5622 }
+]

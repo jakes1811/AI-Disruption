@@ -1,0 +1,30 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: disruption-orchestrator-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: disruption_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - disruption_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d disruption_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: disruption-orchestrator-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - "D:/ollama:/root/.ollama"
+
+volumes:
+  disruption_postgres_data:
