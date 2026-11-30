@@ -1,5 +1,7 @@
--- 5 clean tables for a real-system compatible backend (hubs + operations + incidents)
+-- 7 tables (assets and asset_events are defined in backend/services/asset_health.py) for a real-system compatible backend (hubs + operations + incidents)
 
+DROP TABLE IF EXISTS asset_events;
+DROP TABLE IF EXISTS assets;
 DROP TABLE IF EXISTS bookings;
 DROP TABLE IF EXISTS services;
 DROP TABLE IF EXISTS crew;
@@ -38,7 +40,8 @@ CREATE TABLE bookings (
     special_need TEXT NOT NULL DEFAULT 'NONE',-- 'NONE' or 'WHEELCHAIR'
     service_id TEXT REFERENCES services(id),
     connecting_service_id TEXT REFERENCES services(id),
-    status TEXT NOT NULL DEFAULT 'CONFIRMED'  -- 'CONFIRMED', 'AT_RISK', 'REBOOKED'
+    status TEXT NOT NULL DEFAULT 'CONFIRMED', -- 'CONFIRMED', 'AT_RISK', 'REBOOKED'
+    trip_token TEXT NOT NULL UNIQUE DEFAULT gen_random_uuid()::text -- private traveler link
 );
 
 -- 4. Every pilot / train driver crew
@@ -57,13 +60,15 @@ CREATE TABLE incidents (
     hub TEXT NOT NULL REFERENCES hubs(code),
     trigger_type TEXT NOT NULL,               -- 'WEATHER', 'ASSET', 'COMBINED'
     summary TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'PENDING_APPROVAL', -- 'PENDING_APPROVAL', 'APPROVED', 'REPLANNED'
+    status TEXT NOT NULL DEFAULT 'PENDING_APPROVAL', -- 'PENDING_APPROVAL', 'APPROVED', 'REPLANNED', 'SUPERSEDED', 'NO_IMPACT', 'REJECTED'
     impact_json JSONB NOT NULL,
     work_order_json JSONB NOT NULL,
     plans_json JSONB NOT NULL,
     approved_option TEXT,
+    controller_note TEXT,                     -- reason given when plans are rejected
     notifications_json JSONB NOT NULL DEFAULT '[]'::jsonb,
     workflow_thread_id TEXT,
     agent_trace_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    ai_explanation_json JSONB NOT NULL DEFAULT '{}'::jsonb, -- status: pending, ready, unavailable, skipped
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

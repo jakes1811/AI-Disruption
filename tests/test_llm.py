@@ -3,8 +3,10 @@ import unittest
 from unittest.mock import patch
 
 import httpx
+from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
 
-from backend.core.llm import generate_json
+from backend.core.llm import generate_json, generate_text
 
 
 class OllamaLlmTests(unittest.TestCase):
@@ -12,41 +14,50 @@ class OllamaLlmTests(unittest.TestCase):
         env = {
             "OLLAMA_API_URL": "http://localhost:11434/",
             "OLLAMA_MODEL": "deepseek-r1:1.5b",
+                "GROQ_API_KEY": "",
+                "GROQ_API_KEY_FALLBACK": "",
+                "GROQ_API_KEY_FALLBACK_2": "",
             "OLLAMA_TIMEOUT_SECONDS": "120",
         }
+        captured = {}
+
+        def respond(prompt_value):
+            captured["messages"] = prompt_value.to_messages()
+            return response
+
         with patch("backend.core.llm.load_dotenv"), patch.dict(
             os.environ, env
-        ), patch("backend.core.llm.httpx.post", return_value=response) as post:
+        ), patch(
+            "backend.core.llm.ChatOllama",
+            return_value=RunnableLambda(respond),
+        ) as chat_model:
             result = generate_json("test prompt", **kwargs)
-        return result, post
+        return result, chat_model, captured
 
-    def test_generate_json_uses_local_ollama_chat_endpoint(self):
-        response = unittest.mock.Mock()
-        response.status_code = 200
-        response.json.return_value = {
-            "message": {"content": '{"status":"ok"}'},
-            "prompt_eval_count": 12,
-            "eval_count": 4,
-        }
+    def test_generate_json_uses_langchain_ollama_and_hides_reasoning(self):
+        response = AIMessage(
+            content='{"status":"ok"}',
+            additional_kwargs={"reasoning_content": "private model reasoning"},
+            response_metadata={"prompt_eval_count": 12, "eval_count": 4},
+        )
 
-        result, post = self._generate_with_response(response)
+        result, chat_model, captured = self._generate_with_response(response)
 
         self.assertEqual(result, {"status": "ok"})
-        post.assert_called_once()
-        self.assertEqual(post.call_args.args[0], "http://localhost:11434/api/chat")
-        self.assertEqual(post.call_args.kwargs["timeout"], 120.0)
-        request = post.call_args.kwargs["json"]
-        self.assertEqual(request["model"], "deepseek-r1:1.5b")
-        self.assertEqual(request["messages"], [{"role": "user", "content": "test prompt"}])
-        self.assertFalse(request["stream"])
-        self.assertEqual(request["format"], "json")
-        self.assertEqual(request["options"]["temperature"], 0)
-        self.assertEqual(request["options"]["num_predict"], 1024)
+        self.assertNotIn("reasoning_content", result)
+        chat_model.assert_called_once_with(
+            model="deepseek-r1:1.5b",
+            base_url="http://localhost:11434",
+            temperature=0,
+            num_predict=1024,
+            format="json",
+            reasoning=True,
+            client_kwargs={"timeout": 120.0},
+        )
+        self.assertEqual(captured["messages"][0].content, "test prompt")
 
     def test_generate_json_passes_json_schema_and_token_limit(self):
-        response = unittest.mock.Mock()
-        response.status_code = 200
-        response.json.return_value = {"message": {"content": '{"plans":[]}'}}
+        response = AIMessage(content='{"plans":[]}')
         schema = {
             "type": "object",
             "properties": {"plans": {"type": "array", "items": {"type": "object"}}},
@@ -54,94 +65,147 @@ class OllamaLlmTests(unittest.TestCase):
             "additionalProperties": False,
         }
 
-        _, post = self._generate_with_response(
+        _, chat_model, _ = self._generate_with_response(
             response,
             response_schema=schema,
             max_completion_tokens=2048,
         )
 
-        request = post.call_args.kwargs["json"]
-        self.assertEqual(request["format"], schema)
-        self.assertEqual(request["options"]["num_predict"], 2048)
+        self.assertEqual(chat_model.call_args.kwargs["format"], schema)
+        self.assertEqual(chat_model.call_args.kwargs["num_predict"], 2048)
 
     @patch("backend.core.llm.time.sleep")
     def test_retries_temporary_http_failure_then_succeeds(self, sleep):
-        limited = unittest.mock.Mock()
+        limited = RuntimeError("temporarily unavailable")
         limited.status_code = 503
-        limited.json.return_value = {"error": "temporarily unavailable"}
-        success = unittest.mock.Mock()
-        success.status_code = 200
-        success.json.return_value = {"message": {"content": '{"status":"ok"}'}}
+        responses = iter([limited, AIMessage(content='{"status":"ok"}')])
+
+        def respond(_):
+            result = next(responses)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
         with patch("backend.core.llm.load_dotenv"), patch.dict(
             os.environ,
             {
                 "OLLAMA_API_URL": "http://localhost:11434",
                 "OLLAMA_MODEL": "deepseek-r1:1.5b",
+                "GROQ_API_KEY": "",
+                "GROQ_API_KEY_FALLBACK": "",
+                "GROQ_API_KEY_FALLBACK_2": "",
             },
-        ), patch(
-            "backend.core.llm.httpx.post", side_effect=[limited, success]
-        ) as post:
+        ), patch("backend.core.llm.ChatOllama", return_value=RunnableLambda(respond)):
             self.assertEqual(generate_json("test prompt"), {"status": "ok"})
 
-        self.assertEqual(post.call_count, 2)
         sleep.assert_called_once_with(1)
 
     @patch("backend.core.llm.time.sleep")
     def test_retries_transport_errors_with_a_bounded_attempt_count(self, sleep):
+        def fail(_):
+            raise httpx.ConnectError("Ollama is unreachable")
+
         with patch("backend.core.llm.load_dotenv"), patch.dict(
             os.environ,
             {
                 "OLLAMA_API_URL": "http://localhost:11434",
                 "OLLAMA_MODEL": "deepseek-r1:1.5b",
+                "GROQ_API_KEY": "",
+                "GROQ_API_KEY_FALLBACK": "",
+                "GROQ_API_KEY_FALLBACK_2": "",
             },
-        ), patch(
-            "backend.core.llm.httpx.post",
-            side_effect=httpx.ConnectError("Ollama is unreachable"),
-        ) as post:
+        ), patch("backend.core.llm.ChatOllama", return_value=RunnableLambda(fail)):
             with self.assertRaisesRegex(RuntimeError, "after 3 attempts"):
                 generate_json("test prompt")
 
-        self.assertEqual(post.call_count, 3)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
 
     def test_does_not_retry_non_retryable_http_errors(self):
-        response = unittest.mock.Mock()
-        response.status_code = 404
-        response.json.return_value = {"error": "model not found"}
+        error = RuntimeError("model not found")
+        error.status_code = 404
+
+        def fail(_):
+            raise error
 
         with patch("backend.core.llm.load_dotenv"), patch.dict(
             os.environ,
             {
                 "OLLAMA_API_URL": "http://localhost:11434",
                 "OLLAMA_MODEL": "deepseek-r1:1.5b",
+                "GROQ_API_KEY": "",
+                "GROQ_API_KEY_FALLBACK": "",
+                "GROQ_API_KEY_FALLBACK_2": "",
             },
-        ), patch("backend.core.llm.httpx.post", return_value=response) as post:
+        ), patch("backend.core.llm.ChatOllama", return_value=RunnableLambda(fail)):
             with self.assertRaisesRegex(RuntimeError, "model not found"):
                 generate_json("test prompt")
 
-        post.assert_called_once()
-
     def test_rejects_non_object_response(self):
-        response = unittest.mock.Mock()
-        response.status_code = 200
-        response.json.return_value = {"message": {"content": '["not","an","object"]'}}
+        response = AIMessage(content='["not","an","object"]')
 
         with self.assertRaisesRegex(RuntimeError, "must be a JSON object"):
             self._generate_with_response(response)
 
     def test_rejects_malformed_json_response(self):
-        response = unittest.mock.Mock()
-        response.status_code = 200
-        response.json.return_value = {"message": {"content": '{"status":'}}
+        response = AIMessage(
+            content='{"status":',
+            response_metadata={"done_reason": "length", "eval_count": 1024},
+        )
 
-        with self.assertRaisesRegex(RuntimeError, "malformed JSON"):
-            self._generate_with_response(response)
+        with self.assertLogs("backend.core.llm", level="WARNING") as logs:
+            with self.assertRaisesRegex(RuntimeError, "malformed JSON"):
+                self._generate_with_response(response)
+
+        self.assertIn("done_reason=length", logs.output[0])
+        self.assertIn("output=1024", logs.output[0])
 
     def test_rejects_invalid_prompt_and_token_limit(self):
         with self.assertRaisesRegex(ValueError, "non-empty"):
             generate_json(" ")
         with self.assertRaisesRegex(ValueError, "greater than zero"):
             generate_json("test", max_completion_tokens=0)
+
+
+class GroqTests(unittest.TestCase):
+    ENV = {
+        "GROQ_API_KEY": "first", "GROQ_API_KEY_FALLBACK": "second",
+        "GROQ_API_KEY_FALLBACK_2": "", "GROQ_MODEL": "test-model",
+    }
+
+    def _call(self, function, statuses, content):
+        used = []
+
+        def post(url, headers, json, timeout):
+            used.append((headers["Authorization"], json))
+            return httpx.Response(
+                statuses[len(used) - 1],
+                json={"choices": [{"message": {"content": content}}]},
+                request=httpx.Request("POST", url),
+            )
+
+        with patch("backend.core.llm.load_dotenv"), patch.dict(os.environ, self.ENV), patch(
+            "backend.core.llm.httpx.post", side_effect=post
+        ), patch("backend.core.llm.ChatOllama") as ollama:
+            try:
+                return function("test prompt"), used
+            finally:
+                ollama.assert_not_called()
+
+    def test_json_and_text_both_use_groq_when_a_key_is_set(self):
+        result, used = self._call(generate_json, [200], '{"status":"ok"}')
+        self.assertEqual(result, {"status": "ok"})
+        self.assertEqual(used[0][0], "Bearer first")
+        self.assertEqual(used[0][1]["response_format"], {"type": "json_object"})
+        text, used = self._call(generate_text, [200], "Hello.")
+        self.assertEqual(text, "Hello.")
+        self.assertNotIn("response_format", used[0][1])
+
+    def test_next_key_is_tried_and_the_last_failure_is_raised(self):
+        text, used = self._call(generate_text, [429, 200], "Hello.")
+        self.assertEqual([key for key, _ in used], ["Bearer first", "Bearer second"])
+        self.assertEqual(text, "Hello.")
+        with self.assertRaises(httpx.HTTPStatusError):
+            self._call(generate_text, [429, 401], "Hello.")
 
 
 if __name__ == "__main__":

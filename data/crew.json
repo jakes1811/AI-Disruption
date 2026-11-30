@@ -4,7 +4,15 @@
     "name": "Capt. Hayes",
     "home_hub": "LHR",
     "mode": "AIR",
-    "duty_remaining_mins": 55,
+    "duty_remaining_mins": 80,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-40",
+    "name": "Capt. Adeyemi",
+    "home_hub": "MAN",
+    "mode": "AIR",
+    "duty_remaining_mins": 510,
     "status": "ACTIVE"
   },
   {
@@ -12,7 +20,15 @@
     "name": "Capt. Lopez",
     "home_hub": "LHR",
     "mode": "AIR",
-    "duty_remaining_mins": 50,
+    "duty_remaining_mins": 80,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-41",
+    "name": "Capt. Bauer",
+    "home_hub": "PAR",
+    "mode": "AIR",
+    "duty_remaining_mins": 510,
     "status": "ACTIVE"
   },
   {
@@ -20,183 +36,239 @@
     "name": "Capt. Kapoor",
     "home_hub": "LHR",
     "mode": "AIR",
-    "duty_remaining_mins": 240,
+    "duty_remaining_mins": 250,
     "status": "ACTIVE"
   },
   {
     "crew_id": "CR-16",
-    "name": "Capt. Vance",
+    "name": "Capt. Castellano",
     "home_hub": "LHR",
     "mode": "AIR",
-    "duty_remaining_mins": 260,
+    "duty_remaining_mins": 660,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-42",
+    "name": "Capt. Dahl",
+    "home_hub": "LHR",
+    "mode": "AIR",
+    "duty_remaining_mins": 580,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-43",
+    "name": "Capt. Eriksen",
+    "home_hub": "LHR",
+    "mode": "AIR",
+    "duty_remaining_mins": 410,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-44",
+    "name": "Capt. Fontaine",
+    "home_hub": "LHR",
+    "mode": "AIR",
+    "duty_remaining_mins": 480,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-45",
+    "name": "Capt. Gupta",
+    "home_hub": "MAN",
+    "mode": "AIR",
+    "duty_remaining_mins": 560,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-46",
+    "name": "Capt. Hansen",
+    "home_hub": "PAR",
+    "mode": "AIR",
+    "duty_remaining_mins": 530,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-47",
+    "name": "Capt. Ivanova",
+    "home_hub": "MAN",
+    "mode": "AIR",
+    "duty_remaining_mins": 550,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-48",
+    "name": "Capt. Jansen",
+    "home_hub": "MAN",
+    "mode": "AIR",
+    "duty_remaining_mins": 410,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-49",
+    "name": "Capt. Kowalski",
+    "home_hub": "PAR",
+    "mode": "AIR",
+    "duty_remaining_mins": 510,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-31",
+    "name": "Capt. Lindqvist",
+    "home_hub": "PAR",
+    "mode": "AIR",
+    "duty_remaining_mins": 110,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-50",
+    "name": "Capt. Marsh",
+    "home_hub": "MAN",
+    "mode": "AIR",
+    "duty_remaining_mins": 390,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-51",
+    "name": "Capt. Nakamura",
+    "home_hub": "PAR",
+    "mode": "AIR",
+    "duty_remaining_mins": 530,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-52",
+    "name": "Capt. Okafor",
+    "home_hub": "PAR",
+    "mode": "AIR",
+    "duty_remaining_mins": 510,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-R1",
+    "name": "Driver Pereira",
+    "home_hub": "LHR",
+    "mode": "RAIL",
+    "duty_remaining_mins": 580,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-R2",
+    "name": "Driver Quinn",
+    "home_hub": "LHR",
+    "mode": "RAIL",
+    "duty_remaining_mins": 200,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-53",
+    "name": "Driver Rossi",
+    "home_hub": "PAR",
+    "mode": "RAIL",
+    "duty_remaining_mins": 480,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-54",
+    "name": "Driver Schmidt",
+    "home_hub": "LHR",
+    "mode": "RAIL",
+    "duty_remaining_mins": 580,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-55",
+    "name": "Driver Takahashi",
+    "home_hub": "LHR",
+    "mode": "RAIL",
+    "duty_remaining_mins": 480,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-56",
+    "name": "Driver Ueda",
+    "home_hub": "PAR",
+    "mode": "RAIL",
+    "duty_remaining_mins": 640,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-57",
+    "name": "Driver Vargas",
+    "home_hub": "MAN",
+    "mode": "RAIL",
+    "duty_remaining_mins": 440,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-58",
+    "name": "Driver Whitfield",
+    "home_hub": "PAR",
+    "mode": "RAIL",
+    "duty_remaining_mins": 410,
+    "status": "ACTIVE"
+  },
+  {
+    "crew_id": "CR-59",
+    "name": "Driver Xu",
+    "home_hub": "FRA",
+    "mode": "RAIL",
+    "duty_remaining_mins": 410,
     "status": "ACTIVE"
   },
   {
     "crew_id": "CR-SB1",
-    "name": "Capt. Brooks (Standby)",
+    "name": "Capt. Brooks",
     "home_hub": "LHR",
     "mode": "AIR",
     "duty_remaining_mins": 360,
     "status": "STANDBY"
   },
   {
-    "crew_id": "CR-R1",
-    "name": "Driver Miller",
-    "home_hub": "LHR",
-    "mode": "RAIL",
-    "duty_remaining_mins": 300,
-    "status": "ACTIVE"
-  },
-  {
-    "crew_id": "CR-R2",
-    "name": "Driver Dupont",
-    "home_hub": "LHR",
-    "mode": "RAIL",
-    "duty_remaining_mins": 320,
-    "status": "ACTIVE"
-  },
-  {
     "crew_id": "CR-20",
-    "name": "Crew 20",
+    "name": "Capt. Novak",
     "home_hub": "LHR",
     "mode": "AIR",
     "duty_remaining_mins": 303,
     "status": "STANDBY"
   },
   {
-    "crew_id": "CR-21",
-    "name": "Crew 21",
-    "home_hub": "MAN",
-    "mode": "AIR",
-    "duty_remaining_mins": 168,
-    "status": "ACTIVE"
-  },
-  {
-    "crew_id": "CR-22",
-    "name": "Crew 22",
-    "home_hub": "PAR",
-    "mode": "AIR",
-    "duty_remaining_mins": 146,
-    "status": "ACTIVE"
-  },
-  {
-    "crew_id": "CR-23",
-    "name": "Crew 23",
-    "home_hub": "FRA",
-    "mode": "AIR",
-    "duty_remaining_mins": 210,
-    "status": "ACTIVE"
-  },
-  {
-    "crew_id": "CR-24",
-    "name": "Crew 24",
-    "home_hub": "LHR",
-    "mode": "AIR",
-    "duty_remaining_mins": 202,
-    "status": "ACTIVE"
-  },
-  {
-    "crew_id": "CR-25",
-    "name": "Crew 25",
-    "home_hub": "MAN",
-    "mode": "AIR",
-    "duty_remaining_mins": 197,
-    "status": "ACTIVE"
-  },
-  {
     "crew_id": "CR-26",
-    "name": "Crew 26",
+    "name": "Capt. Laurent",
     "home_hub": "PAR",
     "mode": "AIR",
-    "duty_remaining_mins": 175,
+    "duty_remaining_mins": 300,
     "status": "STANDBY"
   },
   {
     "crew_id": "CR-27",
-    "name": "Crew 27",
-    "home_hub": "FRA",
+    "name": "Capt. Doyle",
+    "home_hub": "MAN",
     "mode": "AIR",
-    "duty_remaining_mins": 166,
-    "status": "ACTIVE"
+    "duty_remaining_mins": 300,
+    "status": "STANDBY"
   },
   {
     "crew_id": "CR-28",
-    "name": "Crew 28",
-    "home_hub": "LHR",
-    "mode": "AIR",
-    "duty_remaining_mins": 313,
-    "status": "ACTIVE"
-  },
-  {
-    "crew_id": "CR-29",
-    "name": "Crew 29",
-    "home_hub": "MAN",
-    "mode": "AIR",
-    "duty_remaining_mins": 279,
-    "status": "ACTIVE"
-  },
-  {
-    "crew_id": "CR-30",
-    "name": "Crew 30",
-    "home_hub": "PAR",
-    "mode": "AIR",
-    "duty_remaining_mins": 162,
-    "status": "ACTIVE"
-  },
-  {
-    "crew_id": "CR-31",
-    "name": "Crew 31",
+    "name": "Capt. Vogel",
     "home_hub": "FRA",
     "mode": "AIR",
-    "duty_remaining_mins": 291,
-    "status": "ACTIVE"
+    "duty_remaining_mins": 300,
+    "status": "STANDBY"
   },
   {
     "crew_id": "CR-32",
-    "name": "Crew 32",
+    "name": "Driver Hughes",
     "home_hub": "LHR",
     "mode": "RAIL",
-    "duty_remaining_mins": 248,
+    "duty_remaining_mins": 320,
     "status": "STANDBY"
   },
   {
     "crew_id": "CR-33",
-    "name": "Crew 33",
-    "home_hub": "MAN",
-    "mode": "RAIL",
-    "duty_remaining_mins": 148,
-    "status": "ACTIVE"
-  },
-  {
-    "crew_id": "CR-34",
-    "name": "Crew 34",
+    "name": "Driver Petit",
     "home_hub": "PAR",
     "mode": "RAIL",
-    "duty_remaining_mins": 147,
-    "status": "ACTIVE"
-  },
-  {
-    "crew_id": "CR-35",
-    "name": "Crew 35",
-    "home_hub": "FRA",
-    "mode": "RAIL",
-    "duty_remaining_mins": 163,
-    "status": "ACTIVE"
-  },
-  {
-    "crew_id": "CR-36",
-    "name": "Crew 36",
-    "home_hub": "LHR",
-    "mode": "RAIL",
-    "duty_remaining_mins": 195,
-    "status": "ACTIVE"
-  },
-  {
-    "crew_id": "CR-37",
-    "name": "Crew 37",
-    "home_hub": "MAN",
-    "mode": "RAIL",
-    "duty_remaining_mins": 199,
-    "status": "ACTIVE"
+    "duty_remaining_mins": 320,
+    "status": "STANDBY"
   }
 ]

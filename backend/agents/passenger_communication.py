@@ -17,6 +17,12 @@ def draft_traveler_messages(
         for service in impact["direct_services"]
     ]
 
+    # Later services that slip only because their vehicle arrives late.
+    knock_on = {
+        leg["id"]: leg["delay_mins"]
+        for leg in impact.get("downstream_delays", [])
+    }
+
     with get_conn() as conn:
 
         with conn.cursor() as cur:
@@ -24,15 +30,15 @@ def draft_traveler_messages(
             cur.execute(
                 """
                 SELECT b.pnr, b.passenger_name, b.tier,
-                       b.special_need, b.service_id,
-                       s.origin, s.destination
+                       b.special_need, b.service_id, b.connecting_service_id,
+                       b.trip_token, h.name AS destination_name
                 FROM bookings b
                 JOIN services s ON s.id = b.service_id
+                JOIN hubs h ON h.code = s.destination
                 WHERE b.service_id = ANY(%s)
-                  AND b.status != 'REBOOKED'
                 ORDER BY b.pnr
                 """,
-                (direct_ids or [""],),
+                (direct_ids + list(knock_on),),
             )
 
             passengers = [
@@ -40,55 +46,93 @@ def draft_traveler_messages(
                 for row in cur.fetchall()
             ]
 
+            cur.execute("SELECT code, name FROM hubs")
+
+            hub_names = {
+                row["code"]: row["name"]
+                for row in cur.fetchall()
+            }
+
     rebookings = {
         item["pnr"]: item
         for item in chosen_plan["mutations"]["rebook_pax"]
     }
 
+    onward = {
+        item["pnr"]: {**item, "destination_name": hub_names[item["destination"]]}
+        for item in chosen_plan["mutations"].get("onward_pax", [])
+    }
+
     if not passengers:
         return []
 
-    passenger_refs = {
-        passenger["pnr"]: f"TRAVELER_{index + 1}"
-        for index, passenger in enumerate(passengers)
+    delays = {
+        service["id"]: service["total_delay_mins"]
+        for service in impact["direct_services"]
     }
 
-    messages_by_pnr = {}
-
-    for passenger in passengers:
-
-        pnr = passenger["pnr"]
-
-        rebooking = rebookings.get(pnr)
-
-        if rebooking:
-
-            action = (
-                "You have been rebooked to an "
-                f"alternative {rebooking['to_mode']} service."
-            )
-
-        else:
-
-            action = (
-                "Your current service is delayed by "
-                f"approximately {impact['outage_mins']} minutes."
-            )
-
-        messages_by_pnr[passenger_refs[pnr]] = (
-            f"We’re sorry: an operational disruption at {hub} "
-            f"affects your journey. {action} "
-            "Please check the latest service updates before travelling."
-        )
-
+    missed = set(impact["missed_connection_pnrs"])
+    reason = work_order["title"].lower()
     notifications = []
 
     for passenger in passengers:
+        pnr = passenger["pnr"]
+        service_id = passenger["service_id"]
+        rebooking = rebookings.get(pnr)
+        next_leg = onward.get(pnr)
+        direct = next_leg is not None and next_leg["kind"] == "direct"
+        vehicle = "train" if impact["mode"] == "RAIL" else "flight"
+        destination = passenger["destination_name"].removesuffix(" Hub")
 
-        rebooking = rebookings.get(passenger["pnr"])
+        if service_id in knock_on:
+            parts = [
+                f"Hi {passenger['passenger_name'].split()[0]}, your {vehicle} {service_id} "
+                f"to {destination} is about {knock_on[service_id]} minutes late, because its "
+                f"vehicle was delayed by a disruption at {hub}. You keep your seat."
+            ]
+        else:
+            parts = [
+                f"Hi {passenger['passenger_name'].split()[0]}, your {vehicle} {service_id} "
+                f"to {destination} is disrupted at {hub} ({reason})."
+            ]
+        if service_id in knock_on:
+            pass
+        elif rebooking:
+            new_vehicle = "train" if rebooking["to_mode"] == "RAIL" else "flight"
+            parts.append(f"We have moved you to {new_vehicle} {rebooking['to_service']}.")
+        elif direct:
+            new_vehicle = "train" if next_leg["mode"] == "RAIL" else "flight"
+            final = next_leg["destination_name"].removesuffix(" Hub")
+            parts.append(
+                f"You would miss your connection {passenger['connecting_service_id']}, so we have "
+                f"booked you on {new_vehicle} {next_leg['to_service']} direct to {final} instead."
+            )
+        else:
+            parts.append(
+                f"You keep your seat, and it is now about {delays[service_id]} minutes late."
+            )
+        if next_leg and not direct:
+            parts.append(
+                f"You would miss your connection {passenger['connecting_service_id']}, so we have "
+                f"moved you to {next_leg['to_service']}."
+            )
+        elif (
+            passenger["connecting_service_id"] and not direct and service_id not in knock_on
+        ):
+            if rebooking or pnr not in missed:
+                parts.append(
+                    f"Your connection {passenger['connecting_service_id']} is still possible."
+                )
+            else:
+                parts.append(
+                    f"You will miss your connection {passenger['connecting_service_id']}. "
+                    "Ask for help on your trip page."
+                )
+        if passenger["special_need"] == "WHEELCHAIR":
+            parts.append("Your wheelchair assistance request stays on your booking.")
 
         notifications.append({
-            "pnr": passenger["pnr"],
+            "pnr": pnr,
             "passenger_name": passenger["passenger_name"],
             "badge": (
                 "Wheelchair Assist"
@@ -96,14 +140,21 @@ def draft_traveler_messages(
                 else passenger["tier"]
             ),
             "channel": "In-app",
+            "original_service": service_id,
             "new_service": (
-                rebooking["to_service"]
-                if rebooking
-                else passenger["service_id"]
+                rebooking["to_service"] if rebooking
+                else next_leg["to_service"] if direct
+                else service_id
             ),
-            "message": messages_by_pnr[
-                passenger_refs[passenger["pnr"]]
-            ],
+            "original_connection": passenger["connecting_service_id"],
+            "new_connection": (
+                next_leg["to_service"] if next_leg and not direct
+                else None if direct
+                else passenger["connecting_service_id"]
+            ),
+            "message": " ".join(parts),
+            "trip_token": passenger["trip_token"],
+            "response": None,
             "confirmed": False,
         })
 

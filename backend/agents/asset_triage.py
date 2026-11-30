@@ -140,6 +140,12 @@ def triage_asset_node(state: dict) -> dict:
         "status": "DISPATCHED",
     }
 
+    reading = state.get("asset_reading")
+
+    if reading:
+        work_order["asset_id"] = reading["asset_id"]
+        work_order["asset_name"] = reading["name"]
+
     trace = list(state.get("agent_trace", []))
 
     trace.append({

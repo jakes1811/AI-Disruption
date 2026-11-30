@@ -4,6 +4,8 @@ Uses weather thresholds and explicit fault information
 to classify operational disruptions.
 """
 
+import httpx
+
 from backend.services.weather_service import get_hub_weather
 
 
@@ -12,10 +14,29 @@ def detect_disruption_node(state: dict) -> dict:
 
     hub = state["hub"]
 
-    weather = get_hub_weather(
-        hub,
-        weather_override=state.get("weather_override")
-    )
+    reading = state.get("asset_reading")
+
+    try:
+        weather = get_hub_weather(
+            hub,
+            weather_override=state.get("weather_override")
+        )
+    except httpx.HTTPError:
+        # A measured equipment fault does not depend on the weather feed.
+        if not reading:
+            raise
+        weather = {
+            "hub": hub,
+            "source": "UNAVAILABLE",
+            "temperature_c": None,
+            "wind_gusts_kmh": None,
+            "visibility_m": None,
+            "weather_code": None,
+        }
+
+    if reading:
+        # Do not mark the shared weather reading with an equipment fault.
+        weather = dict(weather)
 
     fault_code = state.get("fault_code")
 
@@ -23,8 +44,11 @@ def detect_disruption_node(state: dict) -> dict:
         weather.get("wind_gusts_kmh", 0) or 0
     )
 
+    # Zero visibility is a real (and severe) reading, so only a missing value defaults.
+    visibility_reading = weather.get("visibility_m")
+
     visibility = float(
-        weather.get("visibility_m", 10000) or 10000
+        10000 if visibility_reading is None else visibility_reading
     )
 
     weather_code = int(
@@ -48,7 +72,14 @@ def detect_disruption_node(state: dict) -> dict:
 
     reasons = []
 
-    if explicit_fault:
+    if reading:
+        relation = "or more" if reading["fails_when"] == "ABOVE" else "or less"
+        reasons.append(
+            f"{reading['name']}: {reading['metric'].lower()} {reading['value']:g} "
+            f"{reading['unit']} (critical at {reading['critical_limit']:g} "
+            f"{reading['unit']} {relation})"
+        )
+    elif explicit_fault:
         reasons.append(
             f"Explicit asset fault reported: {fault_code}"
         )
@@ -74,11 +105,14 @@ def detect_disruption_node(state: dict) -> dict:
         else "Weather readings are within configured disruption thresholds."
     )
 
-    evidence = [
+    evidence = [] if weather.get("source") == "UNAVAILABLE" else [
         f"Wind gusts: {gusts:g} km/h",
         f"Visibility: {visibility:g} m",
         f"Weather code: {weather_code}",
     ]
+
+    if reading:
+        evidence.insert(0, f"Asset {reading['asset_id']} reading at {reading['recorded_at']}")
 
     weather["severity"] = severity
     weather["reason"] = reason

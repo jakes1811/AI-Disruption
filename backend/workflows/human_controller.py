@@ -9,7 +9,10 @@ Connects all 5 specialized agents:
   6. passenger_communication_agent
 """
 
-from typing import Any, TypedDict
+import logging
+import time
+from typing import Any, Callable, TypedDict
+
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
@@ -20,12 +23,23 @@ from backend.agents.impact_analysis import impact_analysis_node
 from backend.agents.recovery_planning import recovery_planning_node
 from backend.agents.passenger_communication import passenger_communication_node
 
+logger = logging.getLogger("uvicorn.error")
+
+AGENT_NAMES = {
+    "detect": "Disruption Detection Agent",
+    "triage": "Asset Triage Agent",
+    "impact": "Impact Analysis Agent",
+    "plan": "Recovery Planning Agent",
+    "notify": "Passenger Communication Agent",
+}
+
 
 class OrchestratorState(TypedDict, total=False):
     hub: str
     fault_code: str
     trigger_type: str
     raw_log: str
+    asset_reading: dict | None
     mode: str
     weather_override: dict | None
     reference_time: Any
@@ -46,6 +60,10 @@ def _route_after_detection(state: OrchestratorState) -> str:
     return "triage" if state.get("severity") == "CRITICAL" else END
 
 
+def _route_after_impact(state: OrchestratorState) -> str:
+    return "plan" if state["impact"]["direct_services"] else END
+
+
 def human_approval_gate(state: OrchestratorState) -> dict:
     """Pause the multi-agent graph until the human controller approves Plan A or Plan B."""
     decision = interrupt({
@@ -54,12 +72,18 @@ def human_approval_gate(state: OrchestratorState) -> dict:
         "plans": state["plans"],
     })
     chosen_option = decision.get("option", "A") if isinstance(decision, dict) else str(decision)
-    trace = list(state.get("agent_trace", []))
+    # The controller may have edited a plan since this graph paused, so the saved plans win.
+    latest = decision if isinstance(decision, dict) else {}
+    trace = list(latest.get("agent_trace") or state.get("agent_trace", []))
     trace.append({
         "agent": "Human Controller Workflow",
         "action": f"Controller approved Plan {chosen_option}; committing changes to Postgres.",
     })
-    return {"approved_option": chosen_option, "agent_trace": trace}
+    return {
+        "approved_option": chosen_option,
+        "plans": latest.get("plans") or state["plans"],
+        "agent_trace": trace,
+    }
 
 
 def _build_graph():
@@ -74,7 +98,7 @@ def _build_graph():
     builder.add_edge(START, "detect")
     builder.add_conditional_edges("detect", _route_after_detection, {"triage": "triage", END: END})
     builder.add_edge("triage", "impact")
-    builder.add_edge("impact", "plan")
+    builder.add_conditional_edges("impact", _route_after_impact, {"plan": "plan", END: END})
     builder.add_edge("plan", "human_gate")
     builder.add_edge("human_gate", "notify")
     builder.add_edge("notify", END)
@@ -85,10 +109,70 @@ def _build_graph():
 WORKFLOW = _build_graph()
 
 
-def start_disruption_workflow(thread_id: str, initial_state: dict) -> dict:
+def _stream_workflow(
+    input_value: dict | Command,
+    config: dict,
+    progress_callback: Callable[[str, str], None] | None = None,
+) -> None:
+    task_start_times = {}
+    active_agent = None
+    paused_for_approval = False
+    logger.info("[workflow] Starting agent workflow")
+
+    try:
+        for task_event in WORKFLOW.stream(
+            input_value,
+            config=config,
+            stream_mode="tasks",
+        ):
+            stage = task_event.get("name")
+            if stage == "human_gate":
+                paused_for_approval = bool(task_event.get("interrupts"))
+                continue
+            if not isinstance(stage, str):
+                continue
+            agent = AGENT_NAMES.get(stage, stage.replace("_", " ").title())
+            task_id = task_event.get("id", stage)
+
+            if "input" in task_event:
+                task_start_times[task_id] = time.perf_counter()
+                active_agent = agent
+                logger.info("[workflow] START | %s", agent)
+                if progress_callback:
+                    progress_callback(stage, "started")
+            elif "result" in task_event:
+                started_at = task_start_times.pop(task_id, None)
+                duration = time.perf_counter() - started_at if started_at else 0
+                logger.info(
+                    "[workflow] DONE  | %s | %.2fs",
+                    agent,
+                    duration,
+                )
+                if progress_callback:
+                    progress_callback(stage, "completed")
+                if active_agent == agent:
+                    active_agent = None
+    except Exception:
+        logger.exception(
+            "[workflow] FAILED | %s",
+            active_agent or "agent workflow",
+        )
+        raise
+
+    if paused_for_approval:
+        logger.info("[workflow] Agent workflow paused for controller approval")
+    else:
+        logger.info("[workflow] Agent workflow finished")
+
+
+def start_disruption_workflow(
+    thread_id: str,
+    initial_state: dict,
+    progress_callback: Callable[[str, str], None] | None = None,
+) -> dict:
     """Run Agents 1-4 and pause at human_gate waiting for Controller approval."""
     config = {"configurable": {"thread_id": thread_id}}
-    WORKFLOW.invoke(initial_state, config=config)
+    _stream_workflow(initial_state, config, progress_callback)
     return WORKFLOW.get_state(config).values
 
 
@@ -99,9 +183,19 @@ def resume_after_controller_approval(
 ) -> dict:
     """Resume paused LangGraph from human_gate -> passenger_communication_agent."""
     config = {"configurable": {"thread_id": thread_id}}
-    existing = WORKFLOW.get_state(config).values
-    if existing and existing.get("plans"):
-        return WORKFLOW.invoke(Command(resume={"option": option}), config=config)
+    # Resume only while the graph still waits at the gate. After a failed approval the graph
+    # has already finished, and resuming it would return the earlier option's notifications.
+    if "human_gate" in WORKFLOW.get_state(config).next:
+        saved = fallback_state or {}
+        _stream_workflow(
+            Command(resume={
+                "option": option,
+                "plans": saved.get("plans"),
+                "agent_trace": saved.get("agent_trace"),
+            }),
+            config,
+        )
+        return WORKFLOW.get_state(config).values
 
     if not fallback_state:
         raise RuntimeError(

@@ -1,0 +1,50 @@
+[
+  {
+    "asset_id": "ILS-27R",
+    "hub": "LHR",
+    "name": "Runway 27R glide-slope transmitter",
+    "metric": "Signal strength",
+    "unit": "%",
+    "normal_value": 98,
+    "warning_limit": 80,
+    "critical_limit": 60,
+    "fails_when": "BELOW",
+    "fault_code": "ILS_GLIDESLOPE_FAULT"
+  },
+  {
+    "asset_id": "SIG-B4",
+    "hub": "LHR",
+    "name": "Rail track circuit B4",
+    "metric": "Circuit voltage",
+    "unit": "V",
+    "normal_value": 6,
+    "warning_limit": 5,
+    "critical_limit": 4,
+    "fails_when": "BELOW",
+    "fault_code": "RAIL_SIG_402"
+  },
+  {
+    "asset_id": "BAG-T5-M3",
+    "hub": "LHR",
+    "name": "Terminal 5 baggage belt motor 3",
+    "metric": "Motor temperature",
+    "unit": "°C",
+    "normal_value": 62,
+    "warning_limit": 80,
+    "critical_limit": 95,
+    "fails_when": "ABOVE",
+    "fault_code": "BAGGAGE_JAM_T5"
+  },
+  {
+    "asset_id": "RWL-08L",
+    "hub": "PAR",
+    "name": "Runway 08L lighting circuit",
+    "metric": "Supply voltage",
+    "unit": "V",
+    "normal_value": 230,
+    "warning_limit": 210,
+    "critical_limit": 190,
+    "fails_when": "BELOW",
+    "fault_code": "RUNWAY_LIGHTS_PWR"
+  }
+]

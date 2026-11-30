@@ -1,25 +1,35 @@
 """FastAPI backend: full REST endpoints for real systems, weather/telemetry ingestion, and UI."""
 
 import json
+import logging
+from queue import Empty, Queue
+from threading import Lock, Thread
 from uuid import uuid4
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import psycopg
 
 from backend.core.database import ensure_runtime_schema, get_conn
+from backend.core.rules import load_rules
 from backend.core.seed import seed_database
+from backend.services import asset_health, trips
 from backend.services.weather_service import get_all_hubs, get_hub_weather
 from backend.agents.disruption_detection import detect_disruption_node
+from backend.agents.plan_explainer import explanations_enabled, start_explanation
+from backend.agents.recovery_planning import edit_plan, editable_choices
 from backend.workflows.human_controller import (
     resume_after_controller_approval,
     start_disruption_workflow,
 )
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="AI Disruption Recovery & Asset Response Orchestrator",
@@ -55,6 +65,15 @@ class DisruptionEventIn(BaseModel):
     override_outage_mins: int | None = None
 
 
+class PlanEditIn(BaseModel):
+    """The complete set of actions the controller wants, replacing the plan's own."""
+
+    moves: dict[str, str] = Field(default_factory=dict, max_length=1000)
+    onward: dict[str, str] = Field(default_factory=dict, max_length=1000)
+    crew: dict[str, str] = Field(default_factory=dict, max_length=100)
+    cancel_services: list[str] = Field(default_factory=list, max_length=100)
+
+
 def _load_playbook() -> dict:
     return json.loads(PLAYBOOK_PATH.read_text(encoding="utf-8"))
 
@@ -71,6 +90,10 @@ def _create_incident(
     reference_time: datetime | None = None,
     raw_log: str = "",
     override_outage_mins: int | None = None,
+    progress_callback=None,
+    replaces_incident_id: int | None = None,
+    previous: dict | None = None,
+    asset_reading: dict | None = None,
 ) -> tuple[dict, dict]:
     """Run the LangGraph multi-agent workflow and persist its controller-ready result."""
     thread_id = str(uuid4())
@@ -83,39 +106,72 @@ def _create_incident(
             "reference_time": reference_time,
             "raw_log": raw_log,
             "override_outage_mins": override_outage_mins,
-        })
+            "asset_reading": asset_reading,
+        }, progress_callback=progress_callback)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=503, detail=f"Weather service unavailable: {exc}") from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=502, detail=f"Disruption agent returned invalid output: {exc}") from exc
+        raise HTTPException(status_code=502, detail=f"Disruption workflow returned invalid output: {exc}") from exc
 
-    required = ("weather", "impact", "work_order", "plans")
+    required = ("weather", "impact", "work_order")
     if any(not state.get(key) for key in required):
         raise HTTPException(status_code=422, detail="The agent workflow did not produce an actionable incident.")
 
     weather = state["weather"]
-    impact = state["impact"]
+    impact = {**state["impact"], "weather": weather}
+    if previous:
+        impact["previous"] = previous
+    if asset_reading:
+        impact["asset_reading"] = asset_reading
     work_order = state["work_order"]
-    plans = state["plans"]
+    plans = state.get("plans", [])
+    status = "PENDING_APPROVAL" if plans else "NO_IMPACT"
+    explain = bool(plans) and explanations_enabled()
     summary = f"{hub} {trigger_type}: {work_order['title']} ({impact['outage_mins']} min outage)"
+    if progress_callback:
+        progress_callback("save", "started")
     with get_conn() as conn:
         with conn.cursor() as cur:
+            if replaces_incident_id is not None:
+                # Recheck here: the incident may have been replaced while planning ran.
+                cur.execute(
+                    "UPDATE incidents SET status = 'REPLANNED' "
+                    "WHERE id = %s AND status IN ('PENDING_APPROVAL', 'APPROVED', 'REJECTED') RETURNING id",
+                    (replaces_incident_id,),
+                )
+                if not cur.fetchone():
+                    raise HTTPException(status_code=409, detail="This incident was already replaced.")
+            # A newer assessment of the same fault makes earlier unapproved plans obsolete.
+            cur.execute(
+                """
+                UPDATE incidents SET status = 'SUPERSEDED'
+                WHERE hub = %s AND work_order_json->>'fault_code' = %s AND status = 'PENDING_APPROVAL'
+                """,
+                (hub, work_order["fault_code"]),
+            )
             cur.execute(
                 """
                 INSERT INTO incidents (
                     hub, trigger_type, summary, status, impact_json, work_order_json, plans_json,
-                    workflow_thread_id, agent_trace_json
+                    workflow_thread_id, agent_trace_json, ai_explanation_json
                 )
-                VALUES (%s, %s, %s, 'PENDING_APPROVAL', %s::jsonb, %s::jsonb, %s::jsonb, %s, %s::jsonb)
+                VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s::jsonb, %s::jsonb)
                 RETURNING *
                 """,
                 (
-                    hub, trigger_type, summary, json.dumps(impact), json.dumps(work_order),
+                    hub, trigger_type, summary, status, json.dumps(impact), json.dumps(work_order),
                     json.dumps(plans), thread_id, json.dumps(state.get("agent_trace", [])),
+                    json.dumps({"status": "pending"} if explain else {}),
                 ),
             )
             incident = cur.fetchone()
 
+    if explain:
+        start_explanation(incident["id"])
+    if progress_callback:
+        progress_callback("save", "completed")
     return weather, incident
 
 
@@ -126,6 +182,11 @@ def _create_incident(
 @app.on_event("startup")
 def migrate_runtime_schema():
     ensure_runtime_schema()
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS cnt FROM hubs")
+            if cur.fetchone()["cnt"]:
+                asset_health.seed_assets(cur)
 
 
 @app.get("/", tags=["UI"])
@@ -203,12 +264,14 @@ def get_dashboard():
             sample_services = cur.fetchall()
             cur.execute("SELECT * FROM incidents ORDER BY id DESC LIMIT 1")
             latest_incident = cur.fetchone()
+            assets = asset_health.list_assets(cur)
 
     return {
         "hubs": hubs,
         "faults": faults,
         "scenarios": scenarios,
         "weather": weather,
+        "assets": assets,
         "stats": {
             "total_services": total_services,
             "disrupted_services": disrupted_services,
@@ -291,7 +354,12 @@ def list_bookings(
 
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(f"SELECT * FROM bookings {where} ORDER BY pnr LIMIT %s", params)
+            # Leave out trip_token: it is the traveler's private link.
+            cur.execute(
+                "SELECT pnr, passenger_name, tier, special_need, service_id, "
+                f"connecting_service_id, status FROM bookings {where} ORDER BY pnr LIMIT %s",
+                params,
+            )
             return {"bookings": cur.fetchall()}
 
 
@@ -361,6 +429,53 @@ def ingest_real_event(event: DisruptionEventIn):
     return {"weather": weather, "incident": incident}
 
 
+class AssetReadingIn(BaseModel):
+    value: float = Field(allow_inf_nan=False)
+
+
+# One reading at a time, so a burst of critical readings opens a single incident.
+_asset_lock = Lock()
+
+
+@app.get("/api/assets", tags=["Asset Health"])
+def list_assets():
+    """Equipment with its limits and recent readings."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            return {"assets": asset_health.list_assets(cur)}
+
+
+@app.post("/api/assets/{asset_id}/readings", tags=["Asset Health"])
+def record_asset_reading(asset_id: str, reading: AssetReadingIn):
+    """Store a reading. When an asset becomes critical, run the agents and open an incident."""
+    with _asset_lock:
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                asset = asset_health.get_asset(cur, asset_id)
+                if not asset:
+                    raise HTTPException(status_code=404, detail=f"Unknown asset: {asset_id}")
+                before = asset_health.latest_event(cur, asset_id)
+                event = asset_health.record_reading(cur, asset, reading.value)
+        # The reading is kept even if opening an incident fails; the next one tries again.
+        incident = None
+        if event["severity"] == "CRITICAL":
+            known = before["incident_id"] if before and before["severity"] == "CRITICAL" else None
+            if known is None:
+                _, incident = _create_incident(
+                    hub=asset["hub"],
+                    fault_code=asset["fault_code"],
+                    trigger_type="ASSET",
+                    raw_log=f"Critical reading from asset {asset_id}.",
+                    asset_reading=asset_health.evidence(asset, event),
+                )
+                known = incident["id"]
+            with get_conn() as conn:
+                with conn.cursor() as cur:
+                    asset_health.link_incident(cur, event["id"], known)
+            event["incident_id"] = known
+    return {"event": event, "incident": incident}
+
+
 @app.post("/api/weather/check", tags=["Disruptions & Recovery"])
 def check_live_weather_alerts():
     """Poll live weather and use the detection agent to determine whether to create incidents."""
@@ -395,9 +510,8 @@ def check_live_weather_alerts():
     return {"checked_hubs": len(hubs), "critical_incidents_created": len(alerts), "incidents": alerts}
 
 
-@app.post("/api/simulate", tags=["Disruptions & Recovery"])
-def simulate_event(event: DisruptionEventIn | None = None):
-    """Trigger a simulated storm + fault using hub/fault from request or DB defaults."""
+def _resolve_simulation(event: DisruptionEventIn | None) -> dict:
+    """Resolve a preset or explicit event into workflow inputs."""
     if event and event.scenario_id:
         scenario = _load_scenarios().get(event.scenario_id)
         if not scenario:
@@ -437,16 +551,172 @@ def simulate_event(event: DisruptionEventIn | None = None):
         raw_log = event.raw_log or "Simulated severe weather and asset disruption."
         override_outage_mins = event.override_outage_mins
 
-    weather, incident = _create_incident(
-        hub=hub,
-        fault_code=fault_code,
-        trigger_type=trigger_type,
-        weather_override=override,
-        reference_time=reference_time,
-        raw_log=raw_log,
-        override_outage_mins=override_outage_mins,
-    )
+    return {
+        "hub": hub,
+        "fault_code": fault_code,
+        "trigger_type": trigger_type,
+        "weather_override": override,
+        "reference_time": reference_time,
+        "raw_log": raw_log,
+        "override_outage_mins": override_outage_mins,
+    }
+
+
+_SIMULATION_STAGE_MESSAGES = {
+    "detect": "Detecting disruption and identifying the fault",
+    "triage": "Diagnosing the affected asset",
+    "impact": "Assessing affected services, passengers, and crew",
+    "plan": "Generating and validating recovery plans",
+    "save": "Saving the incident for controller review",
+}
+
+
+def _execute_simulation(parameters: dict, progress_callback=None) -> dict:
+    if progress_callback is None:
+        weather, incident = _create_incident(**parameters)
+    else:
+        weather, incident = _create_incident(
+            **parameters,
+            progress_callback=progress_callback,
+        )
     return {"weather": weather, "incident": incident}
+
+
+def _simulation_event_stream(parameters: dict):
+    events: Queue[dict | None] = Queue()
+
+    def report_progress(stage: str, status: str) -> None:
+        message = _SIMULATION_STAGE_MESSAGES.get(stage)
+        if message:
+            events.put({
+                "type": "progress",
+                "stage": stage,
+                "status": status,
+                "message": message,
+            })
+
+    def run_simulation() -> None:
+        try:
+            result = _execute_simulation(parameters, report_progress)
+            events.put({"type": "result", "data": jsonable_encoder(result)})
+        except HTTPException as exc:
+            events.put({
+                "type": "error",
+                "detail": jsonable_encoder(exc.detail),
+            })
+        except Exception as exc:
+            logger.exception("Unexpected error while streaming scenario progress")
+            events.put({
+                "type": "error",
+                "detail": str(exc) or "Scenario processing failed.",
+            })
+        finally:
+            events.put(None)
+
+    def event_stream():
+        yield 'data: {"type":"progress","stage":"workflow","status":"started","message":"Starting scenario workflow"}\n\n'
+        Thread(target=run_simulation, daemon=True).start()
+        while True:
+            try:
+                event = events.get(timeout=15)
+            except Empty:
+                yield ": keep-alive\n\n"
+                continue
+            if event is None:
+                break
+            yield f"data: {json.dumps(event, separators=(',', ':'))}\n\n"
+
+    return event_stream()
+
+
+@app.post("/api/simulate", tags=["Disruptions & Recovery"])
+def simulate_event(event: DisruptionEventIn | None = None):
+    """Trigger a simulated storm + fault using hub/fault from request or DB defaults."""
+    return _execute_simulation(_resolve_simulation(event))
+
+
+@app.post("/api/simulate/stream", tags=["Disruptions & Recovery"])
+def simulate_event_stream(event: DisruptionEventIn | None = None):
+    """Stream LangGraph task progress, then return the completed simulation result."""
+    parameters = _resolve_simulation(event)
+    return StreamingResponse(
+        _simulation_event_stream(parameters),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+def _require_pending(status: str) -> None:
+    if status == "APPROVED":
+        raise HTTPException(status_code=400, detail="Incident already approved")
+    if status == "NO_IMPACT":
+        raise HTTPException(status_code=409, detail="Nothing is affected, so there is no plan to approve.")
+    if status == "REJECTED":
+        raise HTTPException(
+            status_code=409, detail="These plans were rejected; report a change to get new plans."
+        )
+    if status != "PENDING_APPROVAL":
+        raise HTTPException(
+            status_code=409, detail="A newer assessment replaced this incident; approve that one instead."
+        )
+
+
+def _apply_onward(cur, move: dict, connection_time: timedelta) -> None:
+    """Rebook one traveler who would miss a connection, rechecking route, time, and seat."""
+    cur.execute(
+        """
+        SELECT first.origin, first.destination, first.est_dep, first.duration_mins,
+               old.destination AS final_destination,
+               target.origin AS target_origin, target.destination AS target_destination,
+               target.est_dep AS target_departure, target.status AS target_status
+        FROM bookings b
+        JOIN services first ON first.id = b.service_id
+        JOIN services old ON old.id = b.connecting_service_id
+        JOIN services target ON target.id = %s
+        WHERE b.pnr = %s AND b.service_id = %s AND b.connecting_service_id = %s
+        FOR UPDATE OF b, target
+        """,
+        (move["to_service"], move["pnr"], move["from_service"], move["from_connection"]),
+    )
+    row = cur.fetchone()
+    direct = move["kind"] == "direct"
+    if (
+        not row
+        or row["target_status"] == "CANCELLED"
+        or row["target_destination"] != row["final_destination"]
+        or row["target_origin"] != (row["origin"] if direct else row["destination"])
+    ):
+        raise HTTPException(status_code=409, detail="A proposed onward route is no longer valid; replan required.")
+    ready = (
+        datetime.now(timezone.utc) if direct
+        else row["est_dep"] + timedelta(minutes=row["duration_mins"]) + connection_time
+    )
+    if row["target_departure"] < ready:
+        raise HTTPException(status_code=409, detail="A proposed onward service can no longer be reached; replan required.")
+    cur.execute(
+        "UPDATE services SET booked = booked + 1 WHERE id = %s AND booked < capacity RETURNING id",
+        (move["to_service"],),
+    )
+    if not cur.fetchone():
+        raise HTTPException(status_code=409, detail="Onward service capacity changed; replan required.")
+    released = [move["from_connection"]] + ([move["from_service"]] if direct else [])
+    cur.execute(
+        "UPDATE services SET booked = GREATEST(0, booked - 1) WHERE id = ANY(%s)", (released,)
+    )
+    cur.execute(
+        """
+        UPDATE bookings SET service_id = %s, connecting_service_id = %s, status = 'REBOOKED'
+        WHERE pnr = %s
+        """,
+        (
+            move["to_service"] if direct else move["from_service"],
+            None if direct else move["to_service"],
+            move["pnr"],
+        ),
+    )
 
 
 @app.post("/api/incidents/{incident_id}/approve", tags=["Disruptions & Recovery"])
@@ -464,8 +734,17 @@ def approve_plan(incident_id: int, option: str = Query(..., pattern="^[AB]$")):
             workflow = cur.fetchone()
     if not workflow:
         raise HTTPException(status_code=404, detail="Incident not found")
-    if workflow["status"] == "APPROVED":
-        raise HTTPException(status_code=400, detail="Incident already approved")
+    _require_pending(workflow["status"])
+    if not any(plan["option"] == option for plan in workflow["plans_json"]):
+        raise HTTPException(status_code=400, detail="Invalid option")
+    if any(
+        "from_est_dep" not in delay
+        for plan in workflow["plans_json"]
+        for delay in plan["mutations"]["delay_services"]
+    ):
+        raise HTTPException(
+            status_code=409, detail="This plan was made by an older version; replan required."
+        )
     if not workflow["workflow_thread_id"]:
         raise HTTPException(status_code=409, detail="Incident has no resumable agent workflow.")
 
@@ -495,18 +774,22 @@ def approve_plan(incident_id: int, option: str = Query(..., pattern="^[AB]$")):
             inc = cur.fetchone()
             if not inc:
                 raise HTTPException(status_code=404, detail="Incident not found")
-            if inc["status"] == "APPROVED":
-                raise HTTPException(status_code=400, detail="Incident already approved")
+            _require_pending(inc["status"])
+            if inc["plans_json"] != workflow["plans_json"]:
+                raise HTTPException(
+                    status_code=409, detail="A plan was edited while approving; review it and approve again."
+                )
 
             chosen = next((p for p in inc["plans_json"] if p["option"] == option), None)
             if not chosen:
                 raise HTTPException(status_code=400, detail="Invalid option")
 
             muts = chosen["mutations"]
+            connection_time = timedelta(minutes=load_rules()["connection_mins"])
             for rb in muts["rebook_pax"]:
                 cur.execute(
                     """
-                    SELECT source.destination AS source_destination, source.est_dep AS source_departure,
+                    SELECT source.destination AS source_destination, source.sched_dep AS source_departure,
                            target.origin AS target_origin, target.destination AS target_destination,
                            target.est_dep AS target_departure, target.duration_mins AS target_duration,
                            target.status AS target_status, connector.est_dep AS connection_departure
@@ -514,7 +797,7 @@ def approve_plan(incident_id: int, option: str = Query(..., pattern="^[AB]$")):
                     JOIN services source ON source.id = b.service_id
                     JOIN services target ON target.id = %s
                     LEFT JOIN services connector ON connector.id = b.connecting_service_id
-                    WHERE b.pnr = %s AND b.service_id = %s AND b.status != 'REBOOKED'
+                    WHERE b.pnr = %s AND b.service_id = %s
                     FOR UPDATE OF b, source, target
                     """,
                     (rb["to_service"], rb["pnr"], rb["from_service"]),
@@ -525,9 +808,13 @@ def approve_plan(incident_id: int, option: str = Query(..., pattern="^[AB]$")):
                 if route["target_origin"] != inc["hub"] or route["target_status"] != "ON_TIME":
                     raise HTTPException(status_code=409, detail="A proposed alternate service is no longer available.")
                 arrival = route["target_departure"] + timedelta(minutes=route["target_duration"])
+                if route["target_departure"] <= datetime.now(timezone.utc):
+                    raise HTTPException(
+                        status_code=409, detail="An alternate service already departed; replan required."
+                    )
                 if route["target_departure"] < route["source_departure"] or (
                     route["connection_departure"] is not None
-                    and arrival + timedelta(minutes=25) > route["connection_departure"]
+                    and arrival + connection_time > route["connection_departure"]
                 ):
                     raise HTTPException(status_code=409, detail="A proposed route no longer meets connection timing.")
                 cur.execute(
@@ -543,7 +830,7 @@ def approve_plan(incident_id: int, option: str = Query(..., pattern="^[AB]$")):
                 cur.execute(
                     """
                     UPDATE bookings SET service_id = %s, status = 'REBOOKED'
-                    WHERE pnr = %s AND service_id = %s AND status != 'REBOOKED'
+                    WHERE pnr = %s AND service_id = %s
                     RETURNING pnr
                     """,
                     (rb["to_service"], rb["pnr"], rb["from_service"]),
@@ -557,20 +844,24 @@ def approve_plan(incident_id: int, option: str = Query(..., pattern="^[AB]$")):
 
             for d in muts["delay_services"]:
                 cur.execute(
-                    "UPDATE services SET est_dep = est_dep + (%s || ' minutes')::interval, "
-                    "status = 'DELAYED' WHERE id = %s AND status = 'ON_TIME' RETURNING id",
-                    (d["delay_mins"], d["id"]),
+                    "UPDATE services SET est_dep = %s, status = 'DELAYED' "
+                    "WHERE id = %s AND est_dep = %s AND status != 'CANCELLED' RETURNING id",
+                    (d["new_est_dep"], d["id"], d["from_est_dep"]),
                 )
                 if not cur.fetchone():
                     raise HTTPException(status_code=409, detail="A service changed since planning; replan required.")
 
             for cid in muts["cancel_services"]:
                 cur.execute(
-                    "UPDATE services SET status = 'CANCELLED' WHERE id = %s AND status = 'ON_TIME' RETURNING id",
+                    "UPDATE services SET status = 'CANCELLED' WHERE id = %s AND status != 'CANCELLED' RETURNING id",
                     (cid,),
                 )
                 if not cur.fetchone():
                     raise HTTPException(status_code=409, detail="A service changed since planning; replan required.")
+
+            # After delays and cancellations, so connection times are checked as they will be.
+            for move in muts.get("onward_pax", []):
+                _apply_onward(cur, move, connection_time)
 
             for cs in muts["crew_swaps"]:
                 cur.execute(
@@ -580,7 +871,7 @@ def approve_plan(incident_id: int, option: str = Query(..., pattern="^[AB]$")):
                 if not cur.fetchone():
                     raise HTTPException(status_code=409, detail="Standby crew assignment changed; replan required.")
                 cur.execute(
-                    "UPDATE services SET crew_id = %s WHERE id = %s AND status = 'ON_TIME' RETURNING id",
+                    "UPDATE services SET crew_id = %s WHERE id = %s AND status != 'CANCELLED' RETURNING id",
                     (cs["new_crew_id"], cs["service_id"]),
                 )
                 if not cur.fetchone():
@@ -604,6 +895,142 @@ def approve_plan(incident_id: int, option: str = Query(..., pattern="^[AB]$")):
     return {"incident": updated}
 
 
+def _load_editable(cur, incident_id: int, option: str, lock: bool = False) -> tuple[dict, dict]:
+    cur.execute(
+        "SELECT * FROM incidents WHERE id = %s" + (" FOR UPDATE" if lock else ""), (incident_id,)
+    )
+    inc = cur.fetchone()
+    if not inc:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    _require_pending(inc["status"])
+    plan = next((p for p in inc["plans_json"] if p["option"] == option), None)
+    if not plan:
+        raise HTTPException(status_code=400, detail="Invalid option")
+    if "standby_crew" not in inc["impact_json"]:
+        raise HTTPException(
+            status_code=409, detail="This plan was made by an older version; replan required."
+        )
+    return inc, plan
+
+
+def _checked_edit(inc: dict, plan: dict, edit: PlanEditIn) -> dict:
+    fault = _load_playbook().get(inc["work_order_json"]["fault_code"], {})
+    try:
+        return edit_plan(
+            inc["hub"], plan, inc["impact_json"], fault, edit.moves, edit.crew,
+            edit.cancel_services, edit.onward,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _save_plan(cur, inc: dict, plan: dict, action: str) -> dict:
+    """Store a changed plan, and discard the AI summary that described the old one."""
+    plans = [plan if p["option"] == plan["option"] else p for p in inc["plans_json"]]
+    trace = inc["agent_trace_json"] + [{"agent": "Human Controller Workflow", "action": action}]
+    cur.execute(
+        """
+        UPDATE incidents
+        SET plans_json = %s::jsonb, agent_trace_json = %s::jsonb, ai_explanation_json = %s::jsonb
+        WHERE id = %s
+        RETURNING *
+        """,
+        (
+            json.dumps(plans), json.dumps(trace),
+            json.dumps(
+                {"status": "pending", "briefs": inc["ai_explanation_json"].get("briefs") or {}}
+                if explanations_enabled() else {}
+            ),
+            inc["id"],
+        ),
+    )
+    return cur.fetchone()
+
+
+@app.get("/api/incidents/{incident_id}/plans/{option}/choices", tags=["Disruptions & Recovery"])
+def get_plan_choices(incident_id: int, option: str):
+    """List the changes a controller may make to a plan."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            inc, _ = _load_editable(cur, incident_id, option)
+    return editable_choices(inc["hub"], inc["impact_json"])
+
+
+@app.post("/api/incidents/{incident_id}/plans/{option}/preview", tags=["Disruptions & Recovery"])
+def preview_plan_edit(incident_id: int, option: str, edit: PlanEditIn):
+    """Check and measure an edit without saving it."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            inc, plan = _load_editable(cur, incident_id, option)
+    return {"plan": _checked_edit(inc, plan, edit)}
+
+
+@app.put("/api/incidents/{incident_id}/plans/{option}", tags=["Disruptions & Recovery"])
+def save_plan_edit(incident_id: int, option: str, edit: PlanEditIn):
+    """Save the controller's version of a plan. It still needs approval before anything changes."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            inc, plan = _load_editable(cur, incident_id, option, lock=True)
+            edited = _checked_edit(inc, plan, edit)
+            if edited["mutations"] == plan["mutations"]:
+                raise HTTPException(status_code=422, detail="Nothing was changed.")
+            before, after = plan["metrics"], edited["metrics"]
+            updated = _save_plan(
+                cur, inc, edited,
+                f"Controller edited Plan {option}: travelers moved "
+                f"{before['pax_rerouted']} to {after['pax_rerouted']}, estimated cost "
+                f"${before['estimated_cost_usd']:,} to ${after['estimated_cost_usd']:,}.",
+            )
+    if explanations_enabled():
+        start_explanation(incident_id)
+    return {"incident": updated}
+
+
+@app.delete("/api/incidents/{incident_id}/plans/{option}/edits", tags=["Disruptions & Recovery"])
+def undo_plan_edits(incident_id: int, option: str):
+    """Restore the calculated version of an edited plan."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            inc, plan = _load_editable(cur, incident_id, option, lock=True)
+            if "original" not in plan:
+                raise HTTPException(status_code=409, detail="This plan has not been edited.")
+            updated = _save_plan(
+                cur, inc, plan["original"], f"Controller restored the calculated Plan {option}."
+            )
+    if explanations_enabled():
+        start_explanation(incident_id)
+    return {"incident": updated}
+
+
+@app.post("/api/incidents/{incident_id}/reject", tags=["Disruptions & Recovery"])
+def reject_plans(incident_id: int, reason: str = Query(..., min_length=3, max_length=500)):
+    """Record that the controller rejected the proposed plans; nothing is changed."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT status, agent_trace_json FROM incidents WHERE id = %s FOR UPDATE",
+                (incident_id,),
+            )
+            inc = cur.fetchone()
+            if not inc:
+                raise HTTPException(status_code=404, detail="Incident not found")
+            _require_pending(inc["status"])
+            trace = inc["agent_trace_json"] + [{
+                "agent": "Human Controller Workflow",
+                "action": f"Controller rejected the plans: {reason.strip()}",
+            }]
+            cur.execute(
+                """
+                UPDATE incidents
+                SET status = 'REJECTED', controller_note = %s, agent_trace_json = %s::jsonb
+                WHERE id = %s
+                RETURNING *
+                """,
+                (reason.strip(), json.dumps(trace), incident_id),
+            )
+            return {"incident": cur.fetchone()}
+
+
 @app.post("/api/incidents/{incident_id}/replan", tags=["Disruptions & Recovery"])
 def dynamic_replan(incident_id: int, extra_delay_mins: int = Query(60, ge=1, le=1440)):
     """Re-run the agent workflow with an extended repair estimate and refreshed operational data."""
@@ -614,41 +1041,98 @@ def dynamic_replan(incident_id: int, extra_delay_mins: int = Query(60, ge=1, le=
             if not old:
                 raise HTTPException(status_code=404, detail="Incident not found")
 
-    new_outage = old["impact_json"]["outage_mins"] + extra_delay_mins
+    if old["status"] not in {"PENDING_APPROVAL", "APPROVED", "REJECTED"}:
+        raise HTTPException(
+            status_code=409, detail="Only a current incident can be replanned; run a new event instead."
+        )
+
+    impact = old["impact_json"]
+    now = datetime.now(timezone.utc)
+    start = (
+        datetime.fromisoformat(impact["outage_start"]) if "outage_start" in impact else old["created_at"]
+    )
+    if start + timedelta(minutes=impact["outage_mins"]) > now:
+        # Extend the same outage, so time already counted is not added twice.
+        new_outage = impact["outage_mins"] + extra_delay_mins
+    else:
+        # The earlier window has passed, so the extra time is a new outage from now.
+        start = now
+        playbook = _load_playbook().get(old["work_order_json"]["fault_code"], {})
+        new_outage = max(extra_delay_mins, playbook.get("repair_min_mins", 45))
+    known_weather = impact.get("weather")
     weather, new_inc = _create_incident(
         hub=old["hub"],
         fault_code=old["work_order_json"]["fault_code"],
         trigger_type="REPLAN",
+        reference_time=start,
+        # Keep a simulated storm in force; refresh live readings.
+        weather_override=(
+            known_weather
+            if known_weather and known_weather.get("source") not in {"OPEN_METEO_LIVE", "UNAVAILABLE"}
+            else None
+        ),
+        replaces_incident_id=incident_id,
+        asset_reading=impact.get("asset_reading"),
+        previous={
+            "incident_id": incident_id,
+            "outage_mins": impact["outage_mins"],
+            "services": len(impact["direct_services"]),
+            "passengers": impact["total_passengers"],
+            "missed_connections": impact["missed_connections_count"],
+            "crew_timeouts": len(impact["crew_timeouts"]),
+        },
         override_outage_mins=new_outage,
         raw_log=f"Repair estimate increased by {extra_delay_mins} minutes after new operational information.",
     )
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("UPDATE incidents SET status = 'REPLANNED' WHERE id = %s", (incident_id,))
     return {"weather": weather, "incident": new_inc}
 
 
-@app.post("/api/incidents/{incident_id}/confirm-pnr", tags=["Travelers"])
-def confirm_traveler_pnr(incident_id: int, pnr: str):
-    """Traveler clicks 'Confirm Rebooking' on their alert."""
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT notifications_json FROM incidents WHERE id = %s FOR UPDATE", (incident_id,))
-            row = cur.fetchone()
-            if not row:
-                raise HTTPException(status_code=404, detail="Incident not found")
-            notifs = row["notifications_json"]
-            matched = False
-            for n in notifs:
-                if n["pnr"] == pnr:
-                    n["confirmed"] = True
-                    matched = True
-            if not matched:
-                raise HTTPException(status_code=404, detail=f"Booking {pnr} not found on this incident")
-            cur.execute(
-                "UPDATE incidents SET notifications_json = %s::jsonb WHERE id = %s",
-                (json.dumps(notifs), incident_id),
-            )
+class TripChangeIn(BaseModel):
+    service_id: str = Field(max_length=50)
+    kind: str = Field(default="service", pattern="^(service|connection|direct)$")
+
+
+class TripHelpIn(BaseModel):
+    message: str = Field(default="", max_length=300)
+
+
+def _trip_call(function, *args):
+    try:
+        return function(*args)
+    except trips.TripNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except trips.TripConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/trips/{token}", tags=["Travelers"])
+def get_trip(token: str):
+    """One traveler's live journey and the options open to them."""
+    return _trip_call(trips.get_trip, token)
+
+
+@app.post("/api/trips/{token}/accept", tags=["Travelers"])
+def accept_trip(token: str):
+    """The traveler accepts the journey shown to them."""
+    return _trip_call(trips.accept_trip, token)
+
+
+@app.post("/api/trips/{token}/change", tags=["Travelers"])
+def change_trip(token: str, change: TripChangeIn):
+    """The traveler moves to another service from their list of options."""
+    return _trip_call(trips.change_trip, token, change.service_id, change.kind)
+
+
+@app.post("/api/trips/{token}/help", tags=["Travelers"])
+def request_trip_help(token: str, request: TripHelpIn):
+    """The traveler asks the operations team for help."""
+    return _trip_call(trips.request_help, token, request.message)
+
+
+@app.post("/api/incidents/{incident_id}/helped", tags=["Travelers"])
+def mark_traveler_helped(incident_id: int, pnr: str):
+    """The controller records that a help request was dealt with."""
+    _trip_call(trips.mark_helped, incident_id, pnr)
     return {"ok": True, "pnr": pnr}
 
 

@@ -1,0 +1,17 @@
+{
+  "connection_mins": 25,
+  "turnaround_mins": { "AIR": 30, "RAIL": 15 },
+  "rebook_lead_mins": 15,
+  "min_benefit_mins": 15,
+  "max_later_arrival_mins": 45,
+  "long_delay_mins": 120,
+  "costs_usd": {
+    "rebook_same_mode": 45,
+    "rebook_cross_mode": 70,
+    "rebook_onward": 50,
+    "crew_swap": 600,
+    "cancel_service": 4000,
+    "long_delay_care": 25,
+    "missed_connection": 180
+  }
+}

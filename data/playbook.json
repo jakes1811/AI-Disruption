@@ -12,10 +12,19 @@
     "mode": "RAIL",
     "title": "Rail Corridor Signal Short Circuit",
     "diagnosis": "Track circuit voltage dropped on Block B4; signals locked red.",
-    "repair_min_mins": 45,
-    "repair_max_mins": 75,
+    "repair_min_mins": 60,
+    "repair_max_mins": 150,
     "team": "Rail Signal Engineers",
     "base_confidence": 0.88
+  },
+  "RUNWAY_LIGHTS_PWR": {
+    "mode": "AIR",
+    "title": "Runway Lighting Power Failure",
+    "diagnosis": "Airfield lighting circuit lost supply; runway closed to departures.",
+    "repair_min_mins": 90,
+    "repair_max_mins": 150,
+    "team": "Airfield Electrical Team",
+    "base_confidence": 0.86
   },
   "BAGGAGE_JAM_T5": {
     "mode": "AIR",

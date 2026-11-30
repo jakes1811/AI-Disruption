@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 
@@ -48,6 +49,7 @@ class ScenarioSimulationTests(unittest.TestCase):
         self.assertEqual(scenario_ids, [
             "lhr_runway_storm",
             "lhr_rail_signal",
+            "par_runway_lights",
             "lhr_baggage_motor",
         ])
 
@@ -70,7 +72,7 @@ class ScenarioSimulationTests(unittest.TestCase):
             },
             "reference_time": None,
             "raw_log": "Simulated preset event: lhr_rail_signal.",
-            "override_outage_mins": 75,
+            "override_outage_mins": 150,
         })
 
     def test_unknown_scenario_returns_not_found(self):
@@ -78,6 +80,21 @@ class ScenarioSimulationTests(unittest.TestCase):
             main.simulate_event(main.DisruptionEventIn(scenario_id="not-a-scenario"))
 
         self.assertEqual(raised.exception.status_code, 404)
+
+    def test_workflow_validation_errors_are_labeled_as_workflow_errors(self):
+        with patch(
+            "main.start_disruption_workflow",
+            side_effect=ValueError("Plan A references unknown cohort 'C9'."),
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                main._create_incident("LHR", "RAIL_SIG_402")
+
+        self.assertEqual(raised.exception.status_code, 502)
+        self.assertEqual(
+            raised.exception.detail,
+            "Disruption workflow returned invalid output: "
+            "Plan A references unknown cohort 'C9'.",
+        )
 
     def test_legacy_hub_and_fault_request_still_works(self):
         with patch("main._create_incident", return_value=({}, {})) as create_incident:
@@ -91,6 +108,30 @@ class ScenarioSimulationTests(unittest.TestCase):
         self.assertEqual(create_incident.call_args.kwargs["fault_code"], "RAIL_SIG_402")
         self.assertEqual(create_incident.call_args.kwargs["trigger_type"], "ASSET")
         self.assertIsNone(create_incident.call_args.kwargs["override_outage_mins"])
+
+    def test_scenario_progress_stream_emits_updates_and_final_result(self):
+        def fake_execute(_, progress_callback):
+            progress_callback("detect", "started")
+            progress_callback("detect", "completed")
+            return {"weather": [], "incident": {"id": 7}}
+
+        with patch("main._execute_simulation", side_effect=fake_execute):
+            chunks = list(main._simulation_event_stream({"hub": "LHR"}))
+
+        events = [
+            json.loads(chunk[6:])
+            for chunk in chunks
+            if chunk.startswith("data: ")
+        ]
+        self.assertEqual(events[0]["stage"], "workflow")
+        self.assertEqual(
+            [(event["stage"], event["status"]) for event in events[1:3]],
+            [("detect", "started"), ("detect", "completed")],
+        )
+        self.assertEqual(events[-1], {
+            "type": "result",
+            "data": {"weather": [], "incident": {"id": 7}},
+        })
 
 
 if __name__ == "__main__":

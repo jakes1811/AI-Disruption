@@ -15,16 +15,30 @@
   },
   "lhr_rail_signal": {
     "name": "London · Rail corridor signal failure",
-    "description": "A track signal fault delays two London rail services and tests air-to-rail recovery.",
+    "description": "A track signal fault holds four London trains and breaks onward flight connections.",
     "hub": "LHR",
     "fault_code": "RAIL_SIG_402",
     "trigger_type": "ASSET",
-    "outage_mins": 75,
+    "outage_mins": 150,
     "weather_override": {
       "wind_gusts_kmh": 18.0,
       "visibility_m": 10000.0,
       "weather_code": 2,
       "temperature_c": 14.0
+    }
+  },
+  "par_runway_lights": {
+    "name": "Paris · Runway lighting power failure",
+    "description": "A lighting fault closes the Paris runway and disrupts four departures.",
+    "hub": "PAR",
+    "fault_code": "RUNWAY_LIGHTS_PWR",
+    "trigger_type": "ASSET",
+    "outage_mins": 150,
+    "weather_override": {
+      "wind_gusts_kmh": 16.0,
+      "visibility_m": 10000.0,
+      "weather_code": 1,
+      "temperature_c": 13.0
     }
   },
   "lhr_baggage_motor": {

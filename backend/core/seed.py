@@ -8,6 +8,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from backend.core.database import get_conn, init_schema
+from backend.services.asset_health import seed_assets
 
 DATA_DIR = Path(__file__).parents[2] / "data"
 
@@ -17,7 +18,7 @@ def _load_json(filename: str):
 
 
 def seed_database(data_dir: Path | None = None, rebase_to_now: bool = True) -> dict:
-    """Reset Postgres schema and load hubs, crew, services, and bookings from JSON files."""
+    """Reset Postgres schema and load hubs, crew, services, bookings, and assets from JSON files."""
     folder = data_dir or DATA_DIR
     hubs = json.loads((folder / "hubs.json").read_text(encoding="utf-8"))
     crews = json.loads((folder / "crew.json").read_text(encoding="utf-8"))
@@ -86,12 +87,20 @@ def seed_database(data_dir: Path | None = None, rebase_to_now: bool = True) -> d
                 ],
             )
 
-    return {"hubs": len(hubs), "crew": len(crews), "services": len(services), "bookings": len(bookings)}
+            assets = seed_assets(cur, folder / "assets.json")
+
+    return {
+        "hubs": len(hubs),
+        "crew": len(crews),
+        "services": len(services),
+        "bookings": len(bookings),
+        "assets": assets,
+    }
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Load JSON dataset files into PostgreSQL.")
-    parser.add_argument("--data-dir", type=Path, default=DATA_DIR, help="Directory with hubs/crew/services/bookings JSON")
+    parser.add_argument("--data-dir", type=Path, default=DATA_DIR, help="Directory with hubs/crew/services/bookings/assets JSON")
     parser.add_argument("--no-rebase", action="store_true", help="Keep exact ISO timestamps from services.json")
     args = parser.parse_args()
     counts = seed_database(data_dir=args.data_dir, rebase_to_now=not args.no_rebase)

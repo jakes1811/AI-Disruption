@@ -52,3 +52,18 @@ def ensure_runtime_schema():
                 "ALTER TABLE incidents ADD COLUMN IF NOT EXISTS "
                 "agent_trace_json JSONB NOT NULL DEFAULT '[]'::jsonb"
             )
+            cur.execute(
+                "ALTER TABLE incidents ADD COLUMN IF NOT EXISTS "
+                "ai_explanation_json JSONB NOT NULL DEFAULT '{}'::jsonb"
+            )
+            cur.execute("ALTER TABLE incidents ADD COLUMN IF NOT EXISTS controller_note TEXT")
+            # A private link per booking; booking numbers are easy to guess.
+            cur.execute(
+                "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS "
+                "trip_token TEXT NOT NULL UNIQUE DEFAULT gen_random_uuid()::text"
+            )
+            # Background explanations do not survive a restart.
+            cur.execute(
+                "UPDATE incidents SET ai_explanation_json = '{\"status\": \"unavailable\"}'::jsonb "
+                "WHERE ai_explanation_json->>'status' = 'pending'"
+            )

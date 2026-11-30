@@ -20,28 +20,15 @@ main.py         FastAPI application entry point
 
 ## Quick Start
 
-### 1. Start PostgreSQL and Ollama with Docker Compose
+### 1. Start PostgreSQL with Docker Compose
 ```bash
-docker compose up -d postgres ollama
+docker compose up -d postgres
 docker compose ps
 ```
 
-Ollama model files persist on `D:\ollama` and its API is available at **http://localhost:11434**. Download a model into the persistent volume with `docker compose exec ollama ollama pull <model-name>` (see the [Ollama model library](https://ollama.com/library)).
+Copy [.env.example](.env.example) to `.env` and set `GROQ_API_KEY`. The default database URL already matches the Compose database.
 
-Copy [.env.example](.env.example) to `.env`. The app uses the local Ollama service and the `deepseek-r1:1.5b` model; scenario, weather-check, replan, and approval requests return an error if Ollama is unavailable rather than falling back to rule-generated decisions. The default database URL already matches the Compose database:
-```env
-DATABASE_URL=postgresql://postgres:postgres@localhost:5432/disruption_db
-OLLAMA_API_URL=http://localhost:11434
-OLLAMA_MODEL=deepseek-r1:1.5b
-OLLAMA_TIMEOUT_SECONDS=120
-```
-
-Download the model into the Docker-backed `D:\ollama` volume:
-```powershell
-docker compose exec ollama ollama pull deepseek-r1:1.5b
-```
-
-The backend runs on the host and connects to Ollama through `http://localhost:11434`. If you later run the backend in Compose too, use `http://ollama:11434` for its `OLLAMA_API_URL`.
+The AI only writes notes. Detection, triage, impact, plans, approval, and notifications are calculated in code and keep working without it.
 
 ### 2. Start the backend
 In the project root:
@@ -55,6 +42,8 @@ venv\Scripts\python.exe -m uvicorn main:app --reload --host 127.0.0.1 --port 800
 
 Backend API: **http://127.0.0.1:8001**  
 API docs: **http://127.0.0.1:8001/docs**
+
+New to the app? Read the [user manual](./docs/USER_MANUAL.md) for controllers and travelers.
 
 See [SCENARIOS.md](./SCENARIOS.md) for the selectable demo presets and their expected impact counts.
 
@@ -80,31 +69,75 @@ venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8001
 
 In production mode, FastAPI serves the built React app at **http://127.0.0.1:8001**.
 
-## Demo boundaries
+## Controller flow
 
-- Ollama running `deepseek-r1:1.5b` performs disruption assessment, fault triage, recovery proposals, confidence/impact estimates, and notification wording. It is required for these agent decisions; there is no rule-based AI fallback.
-- Exact schedule, capacity, connection, crew, input-validation, and database-transaction checks remain deterministic safeguards.
-- Live weather is fetched from Open-Meteo. Other flight/train status and asset-health systems are not connected; scenarios use the seeded data and simulated event endpoint.
-- Traveler messages are generated and shown in the app, not delivered through an SMS/email provider. Rebooking is applied after controller approval; the traveler button records confirmation.
-- Recovery confidence and cost/delay/saved-passenger values are model estimates, not statistically calibrated or externally priced values.
+After a scenario runs, the control room guides the controller through six steps, each answering one question:
 
-## Ollama configuration and retries
+1. **Detect** - what happened, and which reading triggered it.
+2. **Impact** - affected services, travelers (priority first), crew over duty limits, and later services delayed by a late vehicle.
+3. **Fault & repair** - diagnosis, work order, team, and repair window.
+4. **Compare plans** - each plan beside a "do nothing" baseline, with the trade-off and how the numbers are calculated.
+5. **Decide** - the exact rebookings, delays, cancellations, and crew changes; approve the plan, edit it, or reject the plans with a reason. An edit can change who moves and to which service, standby crew, and cancellations. The server checks it against the same rules as a calculated plan and shows the new numbers before it is saved; it still needs approval, and it can be undone.
+6. **Notify & track** - what was applied, each traveler's message and reply, and open help requests.
 
-The Ollama client is configured through the project-root `.env` file:
+**Report a change** extends the repair estimate and produces a new assessment that states what changed. A link such as `/?step=4` opens that step directly.
 
-```env
-OLLAMA_API_URL=http://localhost:11434
-OLLAMA_MODEL=deepseek-r1:1.5b
-OLLAMA_TIMEOUT_SECONDS=120
+## Asset-health feed
+
+`data/assets.json` defines the monitored equipment, its warning and critical limits, and the fault it maps to in `data/playbook.json`. Readings are stored in `asset_events`:
+
+```bash
+curl -X POST http://127.0.0.1:8001/api/assets/BAG-T5-M3/readings -H "Content-Type: application/json" -d "{\"value\": 98}"
 ```
 
-Requests use Ollama's non-streaming `/api/chat` endpoint with JSON output mode. The client retries connection errors, timeouts, HTTP 429 responses, and temporary server failures up to two times with bounded exponential backoff. Other HTTP errors fail immediately. Token usage returned by Ollama is written to the backend logger.
+When an asset becomes critical, the agents run and an incident opens with the reading as its evidence. Further critical readings join the same incident; failing again after a non-critical reading opens a new one. A fault is handled even if the weather feed is unavailable. Changes to `data/assets.json` take effect after a demo reset.
 
-Agent completion budgets are intentionally bounded: detection 256 tokens, asset triage
-384 tokens, recovery planning 1536 tokens, and passenger messages scale with the number
-of affected travelers up to 2048 tokens. These are output ceilings, not guaranteed usage.
-The recovery planner retains its existing two-attempt validation correction; the correction
-prompt is kept short so a retry does not resend a long validation error.
+## Traveler page
 
-Local inference avoids a hosted API key or account quota. DeepSeek R1 may take longer on first use while Ollama loads the model into memory.
+After a plan is approved, each affected traveler has a private page at `/?trip=<token>`, opened in the demo with **Open traveler page** in step 6. It shows their own journey, why it changed, and whether their connection still works. They can accept it, choose another service, or ask for help, and the reply appears in step 6 within about 10 seconds.
+
+Other services are listed only if they reach the same destination, have a free seat, leave late enough to board, and still make the connection; this is checked again when the traveler chooses. Choices close while a newer plan for that traveler awaits approval. The token is random and stays the same across replans, but anyone with the link can use it, and resetting the demo replaces every link.
+
+## Demo boundaries
+
+- Every decision is rule-based and calculated in code: detection uses weather thresholds, triage uses `data/playbook.json`, impact follows the timetable and vehicle rotations, and recovery plans are built from seats, connections, and crew duty time. Traveler messages are templates.
+- AI (Groq) writes a short note for the detection, triage, and impact results and a comparison of the plans. It runs in the background, is labeled as AI wording, and cannot change any action or number. Sentences containing a number that is not in the facts are discarded.
+- Approval rechecks routes, seats, connection times, and departure times inside one database transaction, so a failed approval changes nothing.
+- A new assessment of the same fault replaces earlier unapproved ones. Replaced incidents cannot be approved.
+- Scenario runs stream LangGraph stage progress to the UI and log each agent's start, completion, and duration in the backend terminal; model token-by-token output is not streamed.
+- Live weather is fetched from Open-Meteo. Equipment readings are stored and checked against limits, but they come from the demo screen or the API rather than real sensors. Flight/train status systems are not connected.
+- Traveler messages are shown on the traveler page, not delivered through an SMS/email provider. The controller screens and their API have no login, so anyone who can reach the server can read traveler links.
+- Delay, traveler, connection, and crew figures are calculated from the seeded data. Costs use the illustrative unit costs in `data/planning_rules.json`, not real prices. Confidence is a rule-based score whose deductions are listed in the UI, not a measured probability.
+
+## Planning rules
+
+`data/planning_rules.json` holds the constraints and cost assumptions the planner uses: minimum connection time, vehicle turnaround time, the lead time needed to rebook someone, and unit costs. Edit that file to change them.
+
+Travelers who would miss a connection are rebooked in every plan, priority travelers first, onto whichever reaches their final destination earliest: a direct service from the same hub, or a later connection they can reach. Services that slip because their vehicle arrives late are recorded on approval, and their travelers are told.
+
+Each incident compares up to two plans against a "do nothing" baseline. The planner tries three strategies and keeps the first two that produce different actions: move everyone who would arrive sooner, move only priority travelers, or move travelers off the disrupted services to reduce exposure to a longer repair. If no seats, connections, or crew allow a second plan, it returns one and says so.
+
+## AI configuration
+
+Every AI call uses Groq when a key is set in `.env`:
+
+```env
+GROQ_API_KEY=
+GROQ_API_KEY_FALLBACK=
+GROQ_API_KEY_FALLBACK_2=
+GROQ_MODEL=openai/gpt-oss-20b
+AI_EXPLANATIONS_ENABLED=true
+```
+
+The keys are tried in order when the previous one fails (rate limit, revoked key, or outage). Each incident makes four small calls; editing a plan repeats only the comparison. Facts about services, totals, weather, and the fault are sent, never traveler names, crew names, booking references, or traveler messages.
+
+If no Groq key is set, the local Ollama model is used instead (`docker compose up -d ollama`, `OLLAMA_API_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECONDS`), which can take several minutes on a CPU. Set `AI_EXPLANATIONS_ENABLED=false` to skip AI notes entirely.
+
+## Tests
+
+```bash
+venv\Scripts\python.exe -m unittest discover -s tests
+```
+
+`tests/test_workflow_database.py` runs scenarios, approval, and replanning end to end. It creates and reseeds a separate `disruption_test` database on the configured PostgreSQL server and never touches `disruption_db`. It is skipped when PostgreSQL is not running.
 

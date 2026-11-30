@@ -1,22 +1,19 @@
 import { useEffect, useState } from "react";
-import MetricCard from "./components/MetricCard";
+import AssetHealth from "./components/AssetHealth";
+import IncidentFlow from "./components/IncidentFlow";
 import {
   approvePlan,
   checkLiveWeather,
-  confirmTravelerPnr,
+  markTravelerHelped,
   fetchDashboard,
+  savePlanEdit,
+  sendAssetReading,
+  undoPlanEdits,
+  rejectPlans,
   replanIncident,
   resetDataset,
   triggerDisruption,
 } from "./services/api";
-
-const steps = ["Detect", "Assess impact", "Approve recovery", "Notify travelers"];
-
-function getStepIndex(incident) {
-  if (!incident) return -1;
-  if (incident.status === "APPROVED" || incident.approved_option) return 3;
-  return 2;
-}
 
 function readableStatus(value) {
   return (value || "in progress").replaceAll("_", " ").toLowerCase();
@@ -43,13 +40,15 @@ export default function App() {
   const [data, setData] = useState(null);
   const [selectedScenario, setSelectedScenario] = useState("");
   const [busy, setBusy] = useState(false);
+  const [scenarioProgress, setScenarioProgress] = useState(null);
   const [loading, setLoading] = useState(true);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState("");
 
-  async function refresh() {
+  async function refresh({ quiet = false } = {}) {
     try {
-      setError("");
+      // A background check must not clear a message the controller has not read yet.
+      if (!quiet) setError("");
       const response = await fetchDashboard();
       setData(response);
       setConnected(true);
@@ -74,10 +73,52 @@ export default function App() {
     try {
       await action();
       await refresh();
+      return true;
     } catch (err) {
       setError(formatApiError(err, "Action failed"));
+      // The message is at the top of the page, and the button may be far below it.
+      window.scrollTo({ top: 0 });
+      return false;
     } finally {
       setBusy(false);
+    }
+  }
+
+  function recordScenarioProgress(event) {
+    if (event.stage === "workflow") return;
+    setScenarioProgress((current) => {
+      const progress = current || [];
+      const index = progress.findIndex((step) => step.stage === event.stage);
+      if (index === -1) return [...progress, event];
+      return progress.map((step, stepIndex) =>
+        stepIndex === index ? event : step
+      );
+    });
+  }
+
+  async function runScenario() {
+    setScenarioProgress([]);
+    await runAction(() =>
+      triggerDisruption(selectedScenario, recordScenarioProgress)
+    );
+    setScenarioProgress(null);
+  }
+
+  async function sendReadings(asset, values) {
+    let opened = null;
+    const ok = await runAction(async () => {
+      for (const value of values) {
+        const result = await sendAssetReading(asset.asset_id, value);
+        opened = result.incident || opened;
+        // Show the readings drift one by one, as a live feed would.
+        if (values.length > 1) {
+          await refresh({ quiet: true });
+          await new Promise((resolve) => setTimeout(resolve, 900));
+        }
+      }
+    });
+    if (ok && opened) {
+      document.getElementById("incident-workflow")?.scrollIntoView();
     }
   }
 
@@ -91,9 +132,15 @@ export default function App() {
   const incident = data?.incident;
   const impact = incident?.impact_json;
   const workOrder = incident?.work_order_json;
-  const plans = incident?.plans_json || [];
-  const notifications = incident?.notifications_json || [];
-  const activeStep = getStepIndex(incident);
+  const aiPending = incident?.ai_explanation_json?.status === "pending";
+
+  // The AI summary and traveler replies arrive in the background, so check for them.
+  const watching = aiPending || incident?.status === "APPROVED";
+  useEffect(() => {
+    if (!watching) return undefined;
+    const timer = setInterval(() => refresh({ quiet: true }), aiPending ? 3000 : 10000);
+    return () => clearInterval(timer);
+  }, [watching, aiPending]);
 
   return (
     <div className="app-shell">
@@ -115,6 +162,10 @@ export default function App() {
           <a className="side-nav-link" href="#incident-workflow">
             <span className="nav-indicator" />
             Incident response
+          </a>
+          <a className="side-nav-link" href="#asset-health">
+            <span className="nav-indicator" />
+            Asset health
           </a>
           <a className="side-nav-link" href="#schedule">
             <span className="nav-indicator" />
@@ -199,7 +250,7 @@ export default function App() {
                 className="button button--primary scenario-submit"
                 type="button"
                 disabled={busy || loading || !selectedScenario}
-                onClick={() => runAction(() => triggerDisruption(selectedScenario))}
+                onClick={runScenario}
               >
                 {busy ? <><span className="button-spinner" /> Processing</> : "Run scenario"}
                 {!busy && <span aria-hidden="true">→</span>}
@@ -213,6 +264,37 @@ export default function App() {
                 Check live weather
               </button>
             </div>
+            {busy && scenarioProgress !== null && (
+              <div className="scenario-progress" role="status" aria-live="polite">
+                <div className="scenario-progress-heading">
+                  <span className="button-spinner" />
+                  <strong>
+                    {scenarioProgress.length > 0
+                      ? [...scenarioProgress]
+                        .reverse()
+                        .find((step) => step.status === "started")?.message
+                        || "Workflow complete; refreshing incident details…"
+                      : "Starting the scenario workflow…"}
+                  </strong>
+                </div>
+                {scenarioProgress.length > 0 && (
+                  <ol className="scenario-progress-list">
+                    {scenarioProgress.map((step) => (
+                      <li
+                        className={`scenario-progress-item scenario-progress-item--${step.status}`}
+                        key={step.stage}
+                      >
+                        <span className="scenario-progress-marker">
+                          {step.status === "completed" ? "✓" : <span className="button-spinner" />}
+                        </span>
+                        <span>{step.message}</span>
+                        <small>{step.status === "completed" ? "Complete" : "In progress"}</small>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            )}
           </section>
 
           {loading && !data ? (
@@ -222,6 +304,40 @@ export default function App() {
             </section>
           ) : (
             <>
+              {incident && impact?.direct_services && workOrder ? (
+                <IncidentFlow
+                  incident={incident}
+                  busy={busy}
+                  onApprove={(option) => runAction(() => approvePlan(incident.id, option))}
+                  onEdit={(option, edit) => runAction(() => savePlanEdit(incident.id, option, edit))}
+                  onUndoEdits={(option) => runAction(() => undoPlanEdits(incident.id, option))}
+                  onReject={(reason) => runAction(() => rejectPlans(incident.id, reason))}
+                  onReplan={(minutes) => runAction(() => replanIncident(incident.id, minutes))}
+                  onHelped={(pnr) => runAction(() => markTravelerHelped(incident.id, pnr))}
+                />
+              ) : (
+                <section className="empty-state" id="incident-workflow">
+                  <span className="empty-illustration" aria-hidden="true">
+                    <span className="empty-orbit empty-orbit--one" />
+                    <span className="empty-orbit empty-orbit--two" />
+                    <span className="empty-center">DR</span>
+                  </span>
+                  <p className="eyebrow">READY WHEN YOU ARE</p>
+                  <h2>No active disruption</h2>
+                  <p>Start a simulation above to see the operational impact and recovery recommendations in one place.</p>
+                  <a className="text-link" href="#overview">Go to simulation console <span aria-hidden="true">↑</span></a>
+                </section>
+              )}
+
+              {(data?.assets || []).length > 0 && (
+                <AssetHealth
+                  assets={data.assets}
+                  busy={busy}
+                  onFail={sendReadings}
+                  onReading={(asset, value) => sendReadings(asset, [value])}
+                />
+              )}
+
               {(data?.weather || []).length > 0 && (
                 <section className="conditions-section" aria-label="Current hub conditions">
                   <div className="section-heading section-heading--compact">
@@ -248,224 +364,6 @@ export default function App() {
                       </article>
                     ))}
                   </div>
-                </section>
-              )}
-
-              {incident && impact && workOrder ? (
-                <section className="incident-section" id="incident-workflow">
-                  <div className="workflow-header">
-                    <div>
-                      <p className="eyebrow">ACTIVE INCIDENT</p>
-                      <div className="incident-title-row">
-                        <h2>{incident.summary}</h2>
-                        <span className="status-chip">{readableStatus(incident.status)}</span>
-                      </div>
-                    </div>
-                    <button
-                      className="button button--outline"
-                      type="button"
-                      disabled={busy}
-                      onClick={() => runAction(() => replanIncident(incident.id, 60))}
-                    >
-                      {busy ? "Updating…" : "Simulate +60 min delay"}
-                    </button>
-                  </div>
-
-                  <div className="workflow-steps" aria-label="Incident response progress">
-                    {steps.map((step, index) => (
-                      <div
-                        className={`workflow-step ${index <= activeStep ? "workflow-step--complete" : ""} ${index === activeStep ? "workflow-step--current" : ""}`}
-                        key={step}
-                      >
-                        <span className="step-number">{index < activeStep ? "✓" : index + 1}</span>
-                        <span>{step}</span>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="metric-grid">
-                    <MetricCard label="Services affected" value={impact.direct_services?.length || 0} tone="danger" />
-                    <MetricCard label="Passengers impacted" value={impact.total_passengers || 0} />
-                    <MetricCard label="Missed connections" value={impact.missed_connections_count || 0} tone="warning" />
-                    <MetricCard label="Crew at risk" value={impact.crew_timeouts?.length || 0} tone="danger" />
-                  </div>
-
-                  <section className="plans-section" id="recovery-options">
-                    <div className="section-heading">
-                      <div>
-                        <p className="eyebrow">DECISION REQUIRED</p>
-                        <h2>Compare recovery plans</h2>
-                        <p className="section-description">Review the trade-offs, then approve the option that best fits your operation.</p>
-                      </div>
-                      {incident.approved_option && (
-                        <span className="approval-badge"><span>✓</span> Plan {incident.approved_option} approved</span>
-                      )}
-                    </div>
-                    <div className="plans-grid">
-                      {plans.map((plan, index) => {
-                        const chosen = incident.approved_option === plan.option;
-                        return (
-                          <article className={`plan-card ${chosen ? "plan-card--chosen" : ""}`} key={plan.option}>
-                            <div className="plan-card-topline">
-                              <span className={`plan-label ${index === 0 ? "plan-label--recommended" : ""}`}>
-                                {`OPTION ${index + 1}`}
-                              </span>
-                              <span className="confidence">{plan.confidence_pct}% confidence</span>
-                            </div>
-                            <div className="plan-heading">
-                              <h3>{plan.title}</h3>
-                              {chosen && <span className="approved-indicator">Approved</span>}
-                            </div>
-                            <div className="plan-metrics">
-                              <div><span>Estimated cost</span><strong>${plan.metrics?.estimated_cost_usd?.toLocaleString() ?? "—"}</strong></div>
-                              <div><span>Average delay</span><strong>{plan.metrics?.avg_delay_mins ?? "—"} min</strong></div>
-                              <div><span>Passengers saved</span><strong>{plan.metrics?.pax_saved_pct ?? "—"}%</strong></div>
-                            </div>
-                            <div className="tradeoff">
-                              <span>TRADE-OFF</span>
-                              <p>{plan.tradeoff_explanation}</p>
-                            </div>
-                            <button
-                              className={`button ${chosen ? "button--approved" : "button--primary"}`}
-                              type="button"
-                              disabled={busy || incident.status === "APPROVED"}
-                              onClick={() => runAction(() => approvePlan(incident.id, plan.option))}
-                            >
-                              {chosen ? "Approved for execution" : "Approve this plan"}
-                              {!chosen && <span aria-hidden="true">→</span>}
-                            </button>
-                          </article>
-                        );
-                      })}
-                    </div>
-                  </section>
-
-                  <div className="detail-grid">
-                    <article className="panel impact-panel">
-                      <div className="section-heading section-heading--compact">
-                        <div>
-                          <p className="eyebrow">OPERATIONAL IMPACT</p>
-                          <h2>What is affected</h2>
-                        </div>
-                      </div>
-                      <div className="impact-summary">
-                        <div>
-                          <span className="impact-dot impact-dot--red" />
-                          <div><strong>{impact.direct_services?.length || 0} direct services</strong><p>Within the disruption window</p></div>
-                        </div>
-                        <div>
-                          <span className="impact-dot impact-dot--amber" />
-                          <div><strong>{impact.missed_connections_count || 0} missed connections</strong><p>Passengers requiring onward recovery</p></div>
-                        </div>
-                      </div>
-                      <div className="detail-list">
-                        <div>
-                          <span>Services</span>
-                          <p>{impact.direct_services?.length
-                            ? impact.direct_services.map((service) => `${service.id} · ${service.origin}–${service.destination}`).join(", ")
-                            : "No direct services in the outage window."}</p>
-                        </div>
-                        <div>
-                          <span>Priority assistance</span>
-                          <p>{impact.vip_count || 0} priority travelers · {impact.wheelchair_count || 0} requiring wheelchair assistance</p>
-                        </div>
-                        <div>
-                          <span>Downstream services</span>
-                          <p>{impact.downstream_turnarounds?.length
-                            ? impact.downstream_turnarounds.join(", ")
-                            : "No downstream turnaround impact."}</p>
-                        </div>
-                        <div>
-                          <span>Crew time limits</span>
-                          <p>{impact.crew_timeouts?.length
-                            ? `${impact.crew_timeouts.length} crew members may exceed duty limits.`
-                            : "No crew duty-time alerts."}</p>
-                        </div>
-                      </div>
-                    </article>
-
-                    <article className="panel work-order">
-                      <div className="section-heading section-heading--compact">
-                        <div>
-                          <p className="eyebrow">ASSET RESPONSE</p>
-                          <h2>Maintenance work order</h2>
-                        </div>
-                        <span className="status-chip status-chip--neutral">{readableStatus(workOrder.status)}</span>
-                      </div>
-                      <div className="work-order-id">{workOrder.wo_id}</div>
-                      <h3>{workOrder.title}</h3>
-                      <p className="work-order-diagnosis">{workOrder.diagnosis}</p>
-                      <div className="work-order-meta">
-                        <div><span>Estimated repair window</span><strong>{workOrder.repair_window}</strong></div>
-                        <div><span>Assigned team</span><strong>{workOrder.assigned_team}</strong></div>
-                      </div>
-                    </article>
-                  </div>
-
-                  {incident.agent_trace_json?.length > 0 && (
-                    <details className="agent-trace-panel">
-                      <summary>
-                        <span><span className="trace-pulse" /> Multi-agent activity</span>
-                        <span className="trace-count">{incident.agent_trace_json.length} steps <b aria-hidden="true">⌄</b></span>
-                      </summary>
-                      <div className="agent-trace-list">
-                        {incident.agent_trace_json.map((entry, index) => (
-                          <article className="agent-trace-item" key={`${entry.agent}-${index}`}>
-                            <span className="trace-step">{String(index + 1).padStart(2, "0")}</span>
-                            <div>
-                              <strong>{entry.agent}</strong>
-                              <p>{entry.action}</p>
-                              {entry.evidence?.length > 0 && <small>{entry.evidence.join(" · ")}</small>}
-                            </div>
-                          </article>
-                        ))}
-                      </div>
-                    </details>
-                  )}
-
-                  {notifications.length > 0 && (
-                    <section className="notifications-section">
-                      <div className="section-heading">
-                        <div>
-                          <p className="eyebrow">TRAVELER SERVICE</p>
-                          <h2>Traveler updates</h2>
-                          <p className="section-description">In-app notifications generated for passengers on the approved recovery plan.</p>
-                        </div>
-                        <span className="notification-count">{notifications.length} updates</span>
-                      </div>
-                      <div className="notification-grid">
-                        {notifications.map((notification) => (
-                          <article className="notification-card" key={notification.pnr}>
-                            <div className="notification-person">
-                              <span className="avatar">{notification.passenger_name?.charAt(0) || "T"}</span>
-                              <div><strong>{notification.passenger_name}</strong><span>Booking {notification.pnr}</span></div>
-                            </div>
-                            <p>{notification.message}</p>
-                            <button
-                              className={`button ${notification.confirmed ? "button--approved" : "button--outline"}`}
-                              type="button"
-                              disabled={busy || notification.confirmed}
-                              onClick={() => runAction(() => confirmTravelerPnr(incident.id, notification.pnr))}
-                            >
-                              {notification.confirmed ? "Rebooking confirmed" : "Confirm rebooking"}
-                            </button>
-                          </article>
-                        ))}
-                      </div>
-                    </section>
-                  )}
-                </section>
-              ) : (
-                <section className="empty-state" id="incident-workflow">
-                  <span className="empty-illustration" aria-hidden="true">
-                    <span className="empty-orbit empty-orbit--one" />
-                    <span className="empty-orbit empty-orbit--two" />
-                    <span className="empty-center">DR</span>
-                  </span>
-                  <p className="eyebrow">READY WHEN YOU ARE</p>
-                  <h2>No active disruption</h2>
-                  <p>Start a simulation above to see the operational impact and recovery recommendations in one place.</p>
-                  <a className="text-link" href="#overview">Go to simulation console <span aria-hidden="true">↑</span></a>
                 </section>
               )}
 
