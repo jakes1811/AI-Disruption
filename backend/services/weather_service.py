@@ -12,6 +12,7 @@ def _evaluate_weather(hub: str, gusts: float, vis: float, code: int, temp: float
     return {
         "hub": hub,
         "source": source,
+        "data_status": "LIVE" if source == "OPEN_METEO_LIVE" else "SIMULATED",
         "temperature_c": temp,
         "wind_gusts_kmh": gusts,
         "visibility_m": vis,

@@ -167,6 +167,7 @@ def get_trip(token: str) -> dict:
             closed = _changes_closed(current, note, updating)
             options = [] if closed else _options(cur, current, connection)
             return {
+                "data_status": "SIMULATED",
                 "pnr": booking["pnr"],
                 "passenger_name": booking["passenger_name"],
                 "tier": booking["tier"],

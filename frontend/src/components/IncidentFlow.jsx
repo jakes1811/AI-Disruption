@@ -270,6 +270,14 @@ export default function IncidentFlow({ incident, busy, onApprove, onEdit, onUndo
           </p>
         )}
       </div>
+      {impact.data_sources && (
+        <div className="incident-data-provenance" role="note">
+          Recovery calculations use a <strong>SIMULATED</strong> schedule, passenger manifest, and crew roster.
+          {impact.data_sources.operating_mode === "LIVE" && (
+            <> Live asset/weather evidence is marked separately; this demo inventory is not operator-confirmed.</>
+          )}
+        </div>
+      )}
 
       <ol className="flow-steps" aria-label="Incident response steps">
         {STEPS.map((item, index) => (

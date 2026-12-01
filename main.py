@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 from queue import Empty, Queue
 from threading import Lock, Thread
 from uuid import uuid4
@@ -20,6 +21,7 @@ from backend.core.database import ensure_runtime_schema, get_conn
 from backend.core.rules import load_rules
 from backend.core.seed import seed_database
 from backend.services import asset_health, trips
+from backend.services import integration_service
 from backend.services.weather_service import get_all_hubs, get_hub_weather
 from backend.agents.disruption_detection import detect_disruption_node
 from backend.agents.plan_explainer import explanations_enabled, start_explanation
@@ -74,6 +76,10 @@ class PlanEditIn(BaseModel):
     cancel_services: list[str] = Field(default_factory=list, max_length=100)
 
 
+class OperatingModeIn(BaseModel):
+    mode: str
+
+
 def _load_playbook() -> dict:
     return json.loads(PLAYBOOK_PATH.read_text(encoding="utf-8"))
 
@@ -121,6 +127,18 @@ def _create_incident(
 
     weather = state["weather"]
     impact = {**state["impact"], "weather": weather}
+    operating_mode = integration_service.get_operating_mode()
+    impact["data_sources"] = {
+        "operating_mode": operating_mode,
+        "service_schedule": "SIMULATED",
+        "passenger_manifest": "SIMULATED",
+        "crew_roster": "SIMULATED",
+        "asset_telemetry": (
+            asset_reading.get("data_status", "SIMULATED")
+            if asset_reading else "SIMULATED"
+        ),
+        "weather": weather.get("data_status", "UNAVAILABLE"),
+    }
     if previous:
         impact["previous"] = previous
     if asset_reading:
@@ -187,6 +205,15 @@ def migrate_runtime_schema():
             cur.execute("SELECT COUNT(*) AS cnt FROM hubs")
             if cur.fetchone()["cnt"]:
                 asset_health.seed_assets(cur)
+    try:
+        integration_service.MQTT_TELEMETRY.start()
+    except Exception:
+        logger.exception("MQTT telemetry adapter could not start; other data sources remain available.")
+
+
+@app.on_event("shutdown")
+def stop_mqtt_adapter():
+    integration_service.MQTT_TELEMETRY.stop()
 
 
 @app.get("/", tags=["UI"])
@@ -220,6 +247,8 @@ def health_check():
 @app.get("/api/dashboard", tags=["Operations Data"])
 def get_dashboard():
     """Return hubs, live weather, fault catalog, schedule snapshot, and latest incident."""
+    mode = integration_service.get_operating_mode()
+    integrations = integration_service.get_integration_snapshot(mode)
     hubs = get_all_hubs()
     weather = []
     for h in hubs:
@@ -261,7 +290,10 @@ def get_dashboard():
                 "SELECT id, mode, origin, destination, sched_dep, est_dep, capacity, booked, status "
                 "FROM services ORDER BY sched_dep LIMIT 12"
             )
-            sample_services = cur.fetchall()
+            sample_services = [
+                {**service, "data_status": "SIMULATED"}
+                for service in cur.fetchall()
+            ]
             cur.execute("SELECT * FROM incidents ORDER BY id DESC LIMIT 1")
             latest_incident = cur.fetchone()
             assets = asset_health.list_assets(cur)
@@ -272,6 +304,18 @@ def get_dashboard():
         "scenarios": scenarios,
         "weather": weather,
         "assets": assets,
+        "mode": mode,
+        "integrations": integrations,
+        "data_sources": {
+            "operating_mode": mode,
+            "flight_tracking": integrations["category_status"]["flight_tracking"],
+            "rail_schedule": integrations["category_status"]["rail_schedule"],
+            "rail_realtime": integrations["category_status"]["rail_realtime"],
+            "asset_telemetry": integrations["category_status"]["asset_telemetry"],
+            "service_schedule": "SIMULATED",
+            "passenger_manifest": "SIMULATED",
+            "crew_roster": "SIMULATED",
+        },
         "stats": {
             "total_services": total_services,
             "disrupted_services": disrupted_services,
@@ -285,7 +329,36 @@ def get_dashboard():
 @app.get("/api/hubs", tags=["Operations Data"])
 def list_hubs():
     """List all configured airport and rail hubs."""
-    return {"hubs": get_all_hubs()}
+    return {
+        "hubs": [
+            {**hub, "data_status": "SIMULATED"}
+            for hub in get_all_hubs()
+        ]
+    }
+
+
+@app.get("/api/mode", tags=["Operations Data"])
+def read_operating_mode():
+    return {"mode": integration_service.get_operating_mode()}
+
+
+@app.put("/api/mode", tags=["Operations Data"])
+def update_operating_mode(request: OperatingModeIn):
+    try:
+        mode = integration_service.set_operating_mode(request.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"mode": mode}
+
+
+@app.post("/api/integrations/refresh", tags=["Operations Data"])
+def refresh_integrations():
+    """Fetch configured live flight, rail, and sensor data without modifying demo schedules."""
+    try:
+        result = integration_service.refresh_live_data(_ingest_live_sensor)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {**result, "snapshot": integration_service.get_integration_snapshot("LIVE")}
 
 
 @app.get("/api/weather/{hub}", tags=["Operations Data"])
@@ -331,7 +404,12 @@ def list_services(
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(f"SELECT * FROM services {where} ORDER BY sched_dep LIMIT %s", params)
-            return {"services": cur.fetchall()}
+            return {
+                "services": [
+                    {**service, "data_status": "SIMULATED"}
+                    for service in cur.fetchall()
+                ]
+            }
 
 
 @app.get("/api/bookings", tags=["Operations Data"])
@@ -360,7 +438,7 @@ def list_bookings(
                 f"connecting_service_id, status FROM bookings {where} ORDER BY pnr LIMIT %s",
                 params,
             )
-            return {"bookings": cur.fetchall()}
+            return {"bookings": cur.fetchall(), "data_status": "SIMULATED"}
 
 
 @app.get("/api/crew", tags=["Operations Data"])
@@ -381,7 +459,7 @@ def list_crew(home_hub: str | None = None, mode: str | None = None, status: str 
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(f"SELECT * FROM crew {where} ORDER BY crew_id", params)
-            return {"crew": cur.fetchall()}
+            return {"crew": cur.fetchall(), "data_status": "SIMULATED"}
 
 
 # ---------------------------------------------------------------------------
@@ -448,6 +526,11 @@ def list_assets():
 @app.post("/api/assets/{asset_id}/readings", tags=["Asset Health"])
 def record_asset_reading(asset_id: str, reading: AssetReadingIn):
     """Store a reading. When an asset becomes critical, run the agents and open an incident."""
+    if integration_service.get_operating_mode() != integration_service.SIMULATED:
+        raise HTTPException(
+            status_code=409,
+            detail="Manual/demo readings are disabled in LIVE mode; use a configured sensor provider.",
+        )
     with _asset_lock:
         with get_conn() as conn:
             with conn.cursor() as cur:
@@ -474,6 +557,93 @@ def record_asset_reading(asset_id: str, reading: AssetReadingIn):
                     asset_health.link_incident(cur, event["id"], known)
             event["incident_id"] = known
     return {"event": event, "incident": incident}
+
+
+def _provider_timestamp(value) -> datetime:
+    if value is None:
+        return datetime.now(timezone.utc)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return datetime.fromtimestamp(
+            value / 1000 if value > 10_000_000_000 else value,
+            timezone.utc,
+        )
+    if isinstance(value, str):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+    raise ValueError("Sensor timestamp must be ISO 8601 or a Unix timestamp.")
+
+
+def _ingest_live_sensor(record: dict) -> bool:
+    """Validate and persist one provider reading; only fresh critical readings open incidents."""
+    if integration_service.get_operating_mode() != integration_service.LIVE:
+        return False
+    asset_id = record.get("asset_id")
+    if not isinstance(asset_id, str) or not asset_id:
+        raise ValueError("Sensor telemetry must include asset_id.")
+    if isinstance(record.get("value"), bool):
+        raise ValueError("Sensor telemetry value must be numeric.")
+    try:
+        value = float(record["value"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Sensor telemetry for {asset_id} has no numeric value.") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"Sensor telemetry for {asset_id} must be finite.")
+    metric = record.get("metric")
+    timestamp = record.get("observed_at", record.get("timestamp"))
+    event_id = record.get("event_id")
+    if str(record.get("source") or "").upper() == "MQTT" and timestamp is None and not event_id:
+        raise ValueError("MQTT telemetry requires timestamp or event_id for deduplication.")
+    observed_at = _provider_timestamp(timestamp)
+    now = datetime.now(timezone.utc)
+    data_status = (
+        "STALE"
+        if now - observed_at > timedelta(minutes=5)
+        or observed_at - now > timedelta(minutes=1)
+        else "LIVE"
+    )
+    source = str(record.get("source") or "External sensor")
+    with _asset_lock:
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                asset = asset_health.get_asset(cur, asset_id)
+                if not asset:
+                    raise ValueError(f"Sensor telemetry references unknown asset {asset_id}.")
+                if metric and str(metric).strip().casefold() != asset["metric"].strip().casefold():
+                    raise ValueError(
+                        f"Sensor metric for {asset_id} does not match configured asset metric."
+                    )
+                source_record_id = str(event_id) if event_id else observed_at.isoformat()
+                if asset_health.provider_event_exists(
+                    cur, asset_id, source, observed_at, source_record_id
+                ):
+                    return False
+                before = asset_health.latest_event(cur, asset_id)
+                event = asset_health.record_reading(
+                    cur,
+                    asset,
+                    value,
+                    source=source,
+                    data_status=data_status,
+                    provider_timestamp=observed_at,
+                    source_record_id=source_record_id,
+                )
+        if data_status == "LIVE" and event["severity"] == "CRITICAL":
+            known = before["incident_id"] if before and before["severity"] == "CRITICAL" else None
+            if known is None:
+                _, incident = _create_incident(
+                    hub=asset["hub"],
+                    fault_code=asset["fault_code"],
+                    trigger_type="ASSET",
+                    raw_log=f"Live {source} reading from asset {asset_id}.",
+                    asset_reading=asset_health.evidence(asset, event),
+                )
+                known = incident["id"]
+            else:
+                incident = None
+            with get_conn() as conn:
+                with conn.cursor() as cur:
+                    asset_health.link_incident(cur, event["id"], known)
+        return data_status == "LIVE"
 
 
 @app.post("/api/weather/check", tags=["Disruptions & Recovery"])
@@ -632,12 +802,16 @@ def _simulation_event_stream(parameters: dict):
 @app.post("/api/simulate", tags=["Disruptions & Recovery"])
 def simulate_event(event: DisruptionEventIn | None = None):
     """Trigger a simulated storm + fault using hub/fault from request or DB defaults."""
+    if integration_service.get_operating_mode() != integration_service.SIMULATED:
+        raise HTTPException(status_code=409, detail="Switch to SIMULATED mode to run demo scenarios.")
     return _execute_simulation(_resolve_simulation(event))
 
 
 @app.post("/api/simulate/stream", tags=["Disruptions & Recovery"])
 def simulate_event_stream(event: DisruptionEventIn | None = None):
     """Stream LangGraph task progress, then return the completed simulation result."""
+    if integration_service.get_operating_mode() != integration_service.SIMULATED:
+        raise HTTPException(status_code=409, detail="Switch to SIMULATED mode to run demo scenarios.")
     parameters = _resolve_simulation(event)
     return StreamingResponse(
         _simulation_event_stream(parameters),
@@ -1141,6 +1315,8 @@ def reset_from_data_files():
     """Reload Postgres tables exclusively from external data/*.json files."""
     try:
         counts = seed_database()
+        ensure_runtime_schema()
+        integration_service.set_operating_mode(integration_service.SIMULATED)
         return {"ok": True, "seeded": counts}
     except psycopg.Error as exc:
         raise HTTPException(status_code=500, detail=str(exc))

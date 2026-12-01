@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import AssetHealth from "./components/AssetHealth";
 import IncidentFlow from "./components/IncidentFlow";
+import IntegrationPanel from "./components/IntegrationPanel";
 import {
   approvePlan,
   checkLiveWeather,
@@ -12,6 +13,8 @@ import {
   rejectPlans,
   replanIncident,
   resetDataset,
+  refreshLiveData,
+  setOperatingMode,
   triggerDisruption,
 } from "./services/api";
 
@@ -84,6 +87,17 @@ export default function App() {
     }
   }
 
+  async function changeMode(mode) {
+    await runAction(async () => {
+      await setOperatingMode(mode);
+      if (mode === "LIVE") await refreshLiveData();
+    });
+  }
+
+  function refreshProviders() {
+    runAction(refreshLiveData);
+  }
+
   function recordScenarioProgress(event) {
     if (event.stage === "workflow") return;
     setScenarioProgress((current) => {
@@ -129,6 +143,7 @@ export default function App() {
   }
 
   const scenario = data?.scenarios?.find((item) => item.id === selectedScenario);
+  const mode = data?.mode || "SIMULATED";
   const incident = data?.incident;
   const impact = incident?.impact_json;
   const workOrder = incident?.work_order_json;
@@ -190,6 +205,21 @@ export default function App() {
       <div className="main-column">
         <header className="topbar">
           <div className="breadcrumb"><span>Operations</span><b>/</b> Control room</div>
+          <div className="mode-selector" role="group" aria-label="Operating mode">
+            <span>Mode</span>
+            {["SIMULATED", "LIVE"].map((item) => (
+              <button
+                key={item}
+                type="button"
+                className={mode === item ? "mode-selector-active" : ""}
+                aria-pressed={mode === item}
+                disabled={busy || loading || mode === item}
+                onClick={() => changeMode(item)}
+              >
+                {item === "SIMULATED" ? "Simulated" : "Live"}
+              </button>
+            ))}
+          </div>
           <div className={`system-status ${connected ? "" : "system-status--offline"}`}>
             <i />
             {loading ? "Connecting…" : connected ? "Backend connected" : "Backend unavailable"}
@@ -217,13 +247,23 @@ export default function App() {
             </div>
           )}
 
+          {data && (
+            <IntegrationPanel
+              mode={mode}
+              integrations={data.integrations}
+              dataSources={data.data_sources}
+            />
+          )}
+
           <section className="scenario-panel" aria-labelledby="scenario-title">
             <div className="scenario-copy">
               <span className="scenario-icon" aria-hidden="true">＋</span>
               <div>
-                <p className="eyebrow">SIMULATION CONSOLE</p>
-                <h2 id="scenario-title">Start a disruption scenario</h2>
-                <p>{scenario?.description || "Choose a prepared event. The agents will assess impact and prepare recovery options."}</p>
+                <p className="eyebrow">{mode === "LIVE" ? "LIVE OPERATIONS" : "SIMULATION CONSOLE"}</p>
+                <h2 id="scenario-title">{mode === "LIVE" ? "Assess configured live data" : "Start a disruption scenario"}</h2>
+                <p>{mode === "LIVE"
+                  ? "Provider observations refresh independently. Demo schedules, bookings, and crew remain clearly marked as simulated."
+                  : scenario?.description || "Choose a prepared event. The agents will assess impact and prepare recovery options."}</p>
                 {scenario && (
                   <div className="scenario-summary">
                     <span>{scenario.hub}</span>
@@ -249,19 +289,29 @@ export default function App() {
               <button
                 className="button button--primary scenario-submit"
                 type="button"
-                disabled={busy || loading || !selectedScenario}
+                disabled={busy || loading || !selectedScenario || mode !== "SIMULATED"}
                 onClick={runScenario}
               >
-                {busy ? <><span className="button-spinner" /> Processing</> : "Run scenario"}
+                {busy ? <><span className="button-spinner" /> Processing</> : mode === "LIVE" ? "Switch to Simulated to run a demo" : "Run scenario"}
                 {!busy && <span aria-hidden="true">→</span>}
               </button>
+              {mode === "LIVE" && (
+                <button
+                  className="button button--quiet weather-action"
+                  type="button"
+                  disabled={busy}
+                  onClick={refreshProviders}
+                >
+                  Refresh live feeds
+                </button>
+              )}
               <button
                 className="button button--quiet weather-action"
                 type="button"
                 disabled={busy}
                 onClick={() => runAction(checkLiveWeather)}
               >
-                Check live weather
+                Check current weather
               </button>
             </div>
             {busy && scenarioProgress !== null && (
@@ -332,6 +382,7 @@ export default function App() {
               {(data?.assets || []).length > 0 && (
                 <AssetHealth
                   assets={data.assets}
+                  mode={mode}
                   busy={busy}
                   onFail={sendReadings}
                   onReading={(asset, value) => sendReadings(asset, [value])}
@@ -352,9 +403,14 @@ export default function App() {
                       <article className="weather-card" key={weather.hub}>
                         <div className="weather-card-top">
                           <strong>{weather.hub}</strong>
-                          <span className={`severity severity--${weather.severity?.toLowerCase() || "unknown"}`}>
-                            {weather.severity || "Unknown"}
-                          </span>
+                          <div className="asset-statuses">
+                            <span className={`source-status source-status--${(weather.data_status || "UNAVAILABLE").toLowerCase()}`}>
+                              {weather.data_status || "UNAVAILABLE"}
+                            </span>
+                            <span className={`severity severity--${weather.severity?.toLowerCase() || "unknown"}`}>
+                              {weather.severity || "Unknown"}
+                            </span>
+                          </div>
                         </div>
                         <div className="weather-reading">
                           <strong>{weather.wind_gusts_kmh ?? "—"}<small> km/h</small></strong>
@@ -388,7 +444,10 @@ export default function App() {
                           <td>{service.mode}</td>
                           <td>{service.origin} <span className="route-arrow">→</span> {service.destination}</td>
                           <td>{service.booked} <span className="table-muted">/ {service.capacity}</span></td>
-                          <td><span className={`service-status service-status--${service.status?.toLowerCase()}`}>{readableStatus(service.status)}</span></td>
+                          <td>
+                            <span className={`service-status service-status--${service.status?.toLowerCase()}`}>{readableStatus(service.status)}</span>
+                            <span className="source-status source-status--simulated">SIMULATED</span>
+                          </td>
                         </tr>
                       ))}
                       {!data?.sample_services?.length && (

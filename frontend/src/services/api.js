@@ -10,6 +10,12 @@ const api = axios.create({
 
 export const fetchDashboard = () => api.get("/dashboard").then(({ data }) => data);
 
+export const setOperatingMode = (mode) =>
+  api.put("/mode", { mode }).then(({ data }) => data);
+
+export const refreshLiveData = () =>
+  api.post("/integrations/refresh").then(({ data }) => data);
+
 export const triggerDisruption = async (scenarioId, onProgress) => {
   const response = await fetch(`${API_BASE_URL}/simulate/stream`, {
     method: "POST",

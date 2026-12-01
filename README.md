@@ -92,6 +92,10 @@ curl -X POST http://127.0.0.1:8001/api/assets/BAG-T5-M3/readings -H "Content-Typ
 
 When an asset becomes critical, the agents run and an incident opens with the reading as its evidence. Further critical readings join the same incident; failing again after a non-critical reading opens a new one. A fault is handled even if the weather feed is unavailable. Changes to `data/assets.json` take effect after a demo reset.
 
+## Live data modes
+
+The dashboard offers **Simulated** and **Live** modes. Simulated mode retains the original seed data and demo workflows. Live mode can show OpenSky aircraft tracking, operator-configured GTFS/GTFS-Realtime information, and ThingsBoard/MQTT asset readings when those providers are configured. Public tracking/schedule records are stored separately from internal demo schedules, passenger manifests, and crew rosters; the latter remain labeled simulated in recovery calculations. See [live data setup, limits, and terms](./docs/LIVE_DATA.md).
+
 ## Traveler page
 
 After a plan is approved, each affected traveler has a private page at `/?trip=<token>`, opened in the demo with **Open traveler page** in step 6. It shows their own journey, why it changed, and whether their connection still works. They can accept it, choose another service, or ask for help, and the reply appears in step 6 within about 10 seconds.
@@ -105,7 +109,7 @@ Other services are listed only if they reach the same destination, have a free s
 - Approval rechecks routes, seats, connection times, and departure times inside one database transaction, so a failed approval changes nothing.
 - A new assessment of the same fault replaces earlier unapproved ones. Replaced incidents cannot be approved.
 - Scenario runs stream LangGraph stage progress to the UI and log each agent's start, completion, and duration in the backend terminal; model token-by-token output is not streamed.
-- Live weather is fetched from Open-Meteo. Equipment readings are stored and checked against limits, but they come from the demo screen or the API rather than real sensors. Flight/train status systems are not connected.
+- Live weather is fetched from Open-Meteo. The integrations described in [docs/LIVE_DATA.md](./docs/LIVE_DATA.md) connect optional aircraft tracking, operator GTFS feeds, and configured sensor sources. Demo passenger, crew, recovery inventory, and internal planning rules remain simulated/internal.
 - Traveler messages are shown on the traveler page, not delivered through an SMS/email provider. The controller screens and their API have no login, so anyone who can reach the server can read traveler links.
 - Delay, traveler, connection, and crew figures are calculated from the seeded data. Costs use the illustrative unit costs in `data/planning_rules.json`, not real prices. Confidence is a rule-based score whose deductions are listed in the UI, not a measured probability.
 

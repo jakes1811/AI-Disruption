@@ -42,6 +42,23 @@ class ScenarioSimulationTests(unittest.TestCase):
     def test_dashboard_exposes_scenario_catalog(self):
         with patch("main.get_all_hubs", return_value=[]), patch(
             "main.get_conn", return_value=_FakeConnection()
+        ), patch(
+            "main.integration_service.get_operating_mode", return_value="SIMULATED"
+        ), patch(
+            "main.integration_service.get_integration_snapshot",
+            return_value={
+                "category_status": {
+                    "flight_tracking": "UNAVAILABLE",
+                    "rail_schedule": "SIMULATED",
+                    "rail_realtime": "SIMULATED",
+                    "asset_telemetry": "SIMULATED",
+                },
+                "sources": [],
+                "aircraft": [],
+                "rail_services": [],
+                "rail_alerts": [],
+                "rail_vehicles": [],
+            },
         ):
             dashboard = main.get_dashboard()
 
@@ -56,7 +73,9 @@ class ScenarioSimulationTests(unittest.TestCase):
     def test_scenario_request_uses_configured_simulation_inputs(self):
         weather = {"severity": "CRITICAL"}
         incident = {"id": 7}
-        with patch("main._create_incident", return_value=(weather, incident)) as create_incident:
+        with patch("main.integration_service.get_operating_mode", return_value="SIMULATED"), patch(
+            "main._create_incident", return_value=(weather, incident)
+        ) as create_incident:
             response = main.simulate_event(main.DisruptionEventIn(scenario_id="lhr_rail_signal"))
 
         self.assertEqual(response, {"weather": weather, "incident": incident})
@@ -76,8 +95,9 @@ class ScenarioSimulationTests(unittest.TestCase):
         })
 
     def test_unknown_scenario_returns_not_found(self):
-        with self.assertRaises(HTTPException) as raised:
-            main.simulate_event(main.DisruptionEventIn(scenario_id="not-a-scenario"))
+        with patch("main.integration_service.get_operating_mode", return_value="SIMULATED"):
+            with self.assertRaises(HTTPException) as raised:
+                main.simulate_event(main.DisruptionEventIn(scenario_id="not-a-scenario"))
 
         self.assertEqual(raised.exception.status_code, 404)
 
@@ -97,7 +117,9 @@ class ScenarioSimulationTests(unittest.TestCase):
         )
 
     def test_legacy_hub_and_fault_request_still_works(self):
-        with patch("main._create_incident", return_value=({}, {})) as create_incident:
+        with patch("main.integration_service.get_operating_mode", return_value="SIMULATED"), patch(
+            "main._create_incident", return_value=({}, {})
+        ) as create_incident:
             main.simulate_event(main.DisruptionEventIn(
                 hub="lhr",
                 fault_code="RAIL_SIG_402",

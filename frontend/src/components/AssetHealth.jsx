@@ -33,15 +33,19 @@ function Trend({ asset }) {
   );
 }
 
-function AssetCard({ asset, busy, onFail, onReading }) {
+function AssetCard({ asset, busy, mode, onFail, onReading }) {
   const [value, setValue] = useState("");
   const latest = asset.readings[asset.readings.length - 1];
   const severity = latest?.severity || "NORMAL";
+  const dataStatus = latest?.data_status || "SIMULATED";
   return (
     <article className={`asset-card asset-card--${severity.toLowerCase()}`}>
       <div className="weather-card-top">
         <strong>{asset.hub} · {asset.asset_id}</strong>
-        <span className={`severity severity--${severity === "WARNING" ? "medium" : severity.toLowerCase()}`}>{LABELS[severity]}</span>
+        <div className="asset-statuses">
+          <span className={`source-status source-status--${dataStatus.toLowerCase()}`}>{dataStatus}</span>
+          <span className={`severity severity--${severity === "WARNING" ? "medium" : severity.toLowerCase()}`}>{LABELS[severity]}</span>
+        </div>
       </div>
       <h3>{asset.name}</h3>
       <div className="weather-reading">
@@ -53,8 +57,11 @@ function AssetCard({ asset, busy, onFail, onReading }) {
         Critical at {asset.critical_limit} {asset.unit} or {asset.fails_when === "ABOVE" ? "more" : "less"}
         {latest?.incident_id && ` · incident #${latest.incident_id}`}
       </p>
+      {latest && <p className="asset-reading-source">{latest.source || "Seeded demo"} · {new Date(latest.provider_timestamp || latest.recorded_at).toLocaleString()}</p>}
       <div className="asset-actions">
-        {severity === "CRITICAL" ? (
+        {mode === "LIVE" ? (
+          <span className="muted-caption">Live-mode changes require a configured sensor provider</span>
+        ) : severity === "CRITICAL" ? (
           <button className="button button--outline" type="button" disabled={busy} onClick={() => onReading(asset, asset.normal_value)}>
             Return to normal
           </button>
@@ -70,15 +77,15 @@ function AssetCard({ asset, busy, onFail, onReading }) {
       >
         <input
           type="number" step="any" required placeholder={`Reading in ${asset.unit}`} aria-label={`New reading for ${asset.name}`}
-          value={value} onChange={(event) => setValue(event.target.value)} disabled={busy}
+          value={value} onChange={(event) => setValue(event.target.value)} disabled={busy || mode === "LIVE"}
         />
-        <button className="button button--quiet" type="submit" disabled={busy || value === ""}>Send</button>
+        <button className="button button--quiet" type="submit" disabled={busy || mode === "LIVE" || value === ""}>Send</button>
       </form>
     </article>
   );
 }
 
-export default function AssetHealth({ assets, busy, onFail, onReading }) {
+export default function AssetHealth({ assets, busy, mode, onFail, onReading }) {
   return (
     <section className="conditions-section" id="asset-health" aria-label="Asset health">
       <div className="section-heading section-heading--compact">
@@ -86,11 +93,11 @@ export default function AssetHealth({ assets, busy, onFail, onReading }) {
           <p className="eyebrow">ASSET-HEALTH FEED</p>
           <h2>Equipment readings</h2>
         </div>
-        <span className="muted-caption">A critical reading opens an incident automatically</span>
+        <span className="muted-caption">{mode === "LIVE" ? "Live readings are accepted only from configured providers" : "A critical reading opens an incident automatically"}</span>
       </div>
       <div className="asset-grid">
         {assets.map((asset) => (
-          <AssetCard key={asset.asset_id} asset={asset} busy={busy} onFail={onFail} onReading={onReading} />
+          <AssetCard key={asset.asset_id} asset={asset} busy={busy} mode={mode} onFail={onFail} onReading={onReading} />
         ))}
       </div>
     </section>

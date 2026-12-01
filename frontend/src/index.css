@@ -628,6 +628,51 @@ tbody tr:last-child td { border-bottom: 0; }
 .editor-row input { vertical-align: -2px; }
 .editor-changed td { background: #f2f5ff; }
 .editor-changed td strong { color: #315ee8; }
+
+.mode-selector { display: flex; align-items: center; gap: 5px; }
+.mode-selector > span { margin-right: 4px; color: #8792a2; font-size: 9px; font-weight: 700; }
+.mode-selector button { min-height: 29px; padding: 0 10px; border: 1px solid #e1e6ee; border-radius: 7px; color: #64728a; background: #fff; font-size: 9px; font-weight: 700; }
+.mode-selector button.mode-selector-active { border-color: #315ee8; color: #315ee8; background: #f2f5ff; }
+.integration-panel { margin: 0 0 22px; padding: 18px; border: 1px solid #e3e8f0; border-radius: 13px; background: #fff; }
+.integration-panel .section-heading { margin-bottom: 12px; }
+.source-status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+.source-status-card { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 7px; padding: 9px 10px; border: 1px solid #edf0f4; border-radius: 8px; color: #59677b; font-size: 9px; }
+.source-status { display: inline-flex; flex: 0 0 auto; align-items: center; padding: 4px 6px; border-radius: 999px; font-size: 8px; font-weight: 800; letter-spacing: .025em; }
+.source-status--live { color: #187455; background: #e9f6ef; }
+.source-status--stale { color: #96651f; background: #fff3df; }
+.source-status--simulated { color: #526484; background: #edf1f7; }
+.source-status--unavailable { color: #9c4a4e; background: #fff0ef; }
+.provider-list { display: grid; gap: 5px; margin-top: 10px; }
+.provider-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(110px, 1fr) auto minmax(125px, auto); align-items: center; gap: 8px; padding: 7px 9px; border-radius: 7px; background: #f8f9fb; font-size: 9px; }
+.provider-row strong { color: #405068; }
+.provider-row > span:not(.source-status), .provider-row time { color: #7f8a9b; }
+.provider-row small { grid-column: 1 / -1; color: #96651f; overflow-wrap: anywhere; }
+.integration-disclaimer { margin: 12px 0; padding: 10px 12px; border-left: 3px solid #a76b21; border-radius: 5px; color: #756143; background: #fffaf1; font-size: 9px; line-height: 1.55; }
+.live-observations { margin-top: 15px; }
+.live-observations h3 { display: flex; justify-content: space-between; gap: 8px; margin: 0 0 8px; color: #344256; font-size: 11px; }
+.live-observations h3 span, .live-observations td small { display: block; margin-top: 3px; color: #8a96a7; font-size: 8px; font-weight: 500; }
+.live-observations td strong { display: block; }
+.integration-alert { display: grid; gap: 4px; margin: 8px 0 0; padding: 9px 11px; border: 1px solid #f1d2d3; border-radius: 8px; color: #81363c; background: #fff7f7; font-size: 9px; }
+.integration-alert span { color: #96585b; }
+.asset-statuses { display: flex; align-items: center; gap: 5px; }
+.asset-card .asset-reading-source { margin-top: -3px; color: #8995a5; font-size: 8px; }
+.incident-data-provenance { margin: -10px 0 14px; padding: 9px 12px; border-left: 3px solid #a76b21; border-radius: 5px; color: #756143; background: #fffaf1; font-size: 9px; line-height: 1.5; }
+
+@media (max-width: 900px) {
+  .provider-row { grid-template-columns: 1fr auto; }
+  .provider-row > span:not(.source-status), .provider-row time { grid-column: 1; }
+  .provider-row .source-status { grid-column: 2; grid-row: 1 / span 2; }
+}
+
+@media (max-width: 650px) {
+  .topbar { height: auto; min-height: 50px; flex-wrap: wrap; gap: 6px; padding-top: 6px; padding-bottom: 6px; }
+  .mode-selector { order: 3; }
+  .system-status { margin-left: auto; }
+  .integration-panel { padding: 13px 11px; }
+  .source-status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .source-status-card { align-items: flex-start; flex-direction: column; }
+  .provider-row { font-size: 8px; }
+}
 .flow-error { margin: 10px 0; padding: 9px 11px; border-radius: 8px; color: #96373d; background: #fff0ef; font-size: 11px; line-height: 1.5; }
 
 /* Controller: traveler replies */

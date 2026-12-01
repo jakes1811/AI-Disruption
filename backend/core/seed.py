@@ -7,7 +7,7 @@ import argparse
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from backend.core.database import get_conn, init_schema
+from backend.core.database import ensure_runtime_schema, get_conn, init_schema
 from backend.services.asset_health import seed_assets
 
 DATA_DIR = Path(__file__).parents[2] / "data"
@@ -88,6 +88,18 @@ def seed_database(data_dir: Path | None = None, rebase_to_now: bool = True) -> d
             )
 
             assets = seed_assets(cur, folder / "assets.json")
+
+    ensure_runtime_schema()
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO operational_settings (setting_key, setting_value, updated_at)
+                VALUES ('operating_mode', 'SIMULATED', NOW())
+                ON CONFLICT (setting_key) DO UPDATE
+                SET setting_value = 'SIMULATED', updated_at = NOW()
+                """
+            )
 
     return {
         "hubs": len(hubs),

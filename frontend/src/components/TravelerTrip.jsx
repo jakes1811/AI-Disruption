@@ -116,7 +116,9 @@ export default function TravelerTrip({ token }) {
 
   return (
     <main className="trip-page">
-      <p className="eyebrow">YOUR TRIP · BOOKING {trip.pnr}</p>
+      <p className="eyebrow">
+        YOUR TRIP · BOOKING {trip.pnr} · {trip.data_status || "SIMULATED"} DEMO DATA
+      </p>
       <h1>{headline}</h1>
 
       {trip.updating && (
